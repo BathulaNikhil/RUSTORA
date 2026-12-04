@@ -1,0 +1,42 @@
+# RUSTORA CODEOWNERS
+# Replace placeholder team handles with active organization teams when configuring hosted Git branch protection.
+
+# Architecture & Governance — Principal Architect
+/docs/architecture/                     @rustora/principal-architect
+/docs/phase-0-closure-checklist.md      @rustora/principal-architect
+/docs/agents/                           @rustora/principal-architect
+/.cursor/rules/                         @rustora/principal-architect
+/Cargo.toml                             @rustora/principal-architect @rustora/rust-backend
+
+# Core Shared Libraries — Rust Backend Engineer
+/crates/rustora-core/                   @rustora/rust-backend
+/crates/rustora-observability/          @rustora/rust-backend @rustora/devops
+/apps/rustora-cli/                      @rustora/rust-backend
+
+# Control Plane, API & Authoritative State — Control Plane Engineer
+/api/                                   @rustora/control-plane @rustora/principal-architect
+/crates/rustora-api/                    @rustora/control-plane
+/crates/rustora-state/                  @rustora/control-plane
+/apps/rustora-control-plane/            @rustora/control-plane
+
+# Security Foundations — Security Engineer
+/crates/rustora-security/               @rustora/security
+/SECURITY.md                            @rustora/security
+/deny.toml                              @rustora/security @rustora/devops
+/.github/workflows/security.yml         @rustora/security @rustora/devops
+
+# Infrastructure Adapters & Worker Agent — Infrastructure Integration Engineer
+/crates/rustora-adapters/               @rustora/infra-integration
+/apps/rustora-agent/                    @rustora/infra-integration
+
+# Management Dashboard — Frontend Engineer
+/dashboard/                             @rustora/frontend
+
+# Testing & Benchmarks — QA and Test Engineer
+/tests/                                 @rustora/qa-test
+/benchmarks/                            @rustora/qa-test
+
+# CI/CD & Deployment — DevOps Engineer
+/.github/                               @rustora/devops
+/deploy/                                @rustora/devops
+/rust-toolchain.toml                    @rustora/devops @rustora/rust-backend

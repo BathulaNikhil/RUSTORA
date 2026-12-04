@@ -1,0 +1,7 @@
+msrv = "1.100.1"
+cognitive-complexity-threshold = 25
+too-many-arguments-threshold = 7
+disallowed-methods = [
+    { path = "std::env::set_var", reason = "Mutating process environment is unsafe across threads; pass configuration explicitly." },
+    { path = "std::env::remove_var", reason = "Mutating process environment is unsafe across threads; pass configuration explicitly." },
+]

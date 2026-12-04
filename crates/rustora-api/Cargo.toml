@@ -1,0 +1,41 @@
+[package]
+name = "rustora-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Versioned REST (Axum) and gRPC (Tonic/Prost) control-plane API servers, authn/authz/audit enforcement, and TLS/mTLS serving for RUSTORA."
+
+[lints]
+workspace = true
+
+[dependencies]
+rustora-core = { workspace = true }
+rustora-events = { workspace = true }
+rustora-observability = { workspace = true }
+rustora-security = { workspace = true }
+rustora-state = { workspace = true }
+axum = { workspace = true }
+futures-util = { workspace = true }
+http = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+jiff = { workspace = true }
+prost = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tonic = { workspace = true }
+tonic-prost = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[build-dependencies]
+prost-build = { workspace = true }
+protoc-bin-vendored = { workspace = true }
+tonic-prost-build = { workspace = true }

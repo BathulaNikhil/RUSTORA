@@ -1,0 +1,36 @@
+[package]
+name = "rustora-integration-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Cross-crate integration, real-etcd persistence, concurrency, leader election, security, event, and API contract tests for RUSTORA."
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+async-trait = { workspace = true }
+axum = { workspace = true }
+etcd-client = { workspace = true }
+futures-util = { workspace = true }
+http = { workspace = true }
+jsonwebtoken = { workspace = true }
+rcgen = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+rustora-adapters = { workspace = true }
+rustora-api = { workspace = true }
+rustora-core = { workspace = true }
+rustora-events = { workspace = true }
+rustora-observability = { workspace = true }
+rustora-security = { workspace = true }
+rustora-state = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tonic = { workspace = true }
+tower = { workspace = true }
+uuid = { workspace = true }

@@ -1,0 +1,27 @@
+---
+description: Rust workspace boundaries, error handling, safety, and code quality standards
+globs: "**/*.rs,Cargo.toml"
+alwaysApply: false
+---
+
+# Rust Engineering Standards (`ADR-013`, `ADR-015`, `ADR-016`)
+
+## Crate Boundaries
+- Avoid unnecessary crate fragmentation and unnecessary microservices.
+- Respect acyclic layering: `rustora-core` has zero workspace deps; `apps/rustora-agent` must never depend on `rustora-state` or management DB crates.
+
+## Safety & Error Handling
+- `#![forbid(unsafe_code)]` is enforced workspace-wide. Any exception requires an approved ADR + Security Engineer review + `// SAFETY:` comments.
+- Use `thiserror` in library crates mapped to `rustora_core::error::RustoraError`. Use `anyhow` only at binary `main` boundaries.
+- Do not use `.unwrap()` or `.expect()` in production library paths; propagate typed errors.
+- Never hardcode secrets; wrap secret values in `rustora_security::Redacted<T>`.
+
+```rust
+// BAD: panics on runtime input and leaks raw internals
+let port: u16 = raw.parse().unwrap();
+
+// GOOD: explicit typed validation error
+let port: u16 = raw.parse().map_err(|err| {
+    RustoraError::invalid_argument(format!("invalid port value: {err}"))
+})?;
+```

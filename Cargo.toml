@@ -1,0 +1,110 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/rustora-core",
+    "crates/rustora-observability",
+    "crates/rustora-security",
+    "crates/rustora-events",
+    "crates/rustora-state",
+    "crates/rustora-adapters",
+    "crates/rustora-api",
+    "crates/rustora-node-agent",
+    "apps/rustora-control-plane",
+    "apps/rustora-agent",
+    "apps/rustora-cli",
+    "tests",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+authors = ["RUSTORA Engineering"]
+publish = false
+# Note: Final repository license is an open Phase 0 governance item (UD-10).
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+
+[workspace.dependencies]
+# Internal workspace crates
+rustora-core = { path = "crates/rustora-core" }
+rustora-observability = { path = "crates/rustora-observability" }
+rustora-security = { path = "crates/rustora-security" }
+rustora-events = { path = "crates/rustora-events" }
+rustora-state = { path = "crates/rustora-state" }
+rustora-adapters = { path = "crates/rustora-adapters" }
+rustora-api = { path = "crates/rustora-api" }
+rustora-node-agent = { path = "crates/rustora-node-agent" }
+
+# Async & networking
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "signal", "net", "time", "sync", "io-util"] }
+tokio-stream = { version = "0.1.19", features = ["sync", "time"] }
+futures-util = "0.3.34"
+async-trait = "0.1.92"
+axum = { version = "0.8.9", features = ["json", "tokio", "http1", "http2"] }
+hyper = { version = "1.13.0", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1.21", features = ["tokio", "server-auto", "http1", "http2"] }
+tower = "0.5.3"
+tower-http = { version = "0.7.1", features = ["trace", "request-id", "util", "cors", "timeout", "limit"] }
+http = "1.6.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "charset", "http2", "stream"] }
+
+# Authoritative etcd v3 state client (pure-Rust TLS via ring)
+etcd-client = { version = "0.21.1", features = ["tls-ring"] }
+
+# gRPC & Protobuf
+tonic = { version = "0.14.9", features = ["transport"] }
+tonic-prost = "0.14.9"
+tonic-prost-build = "0.14.9"
+prost = "0.14.6"
+prost-build = "0.14.6"
+protoc-bin-vendored = "3.3.0"
+
+# Security, OIDC JWT & TLS/mTLS (pure-Rust crypto + ring; zero unsafe / zero CMake/NASM)
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto", "use_pem"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "logging", "tls12"] }
+x509-parser = { version = "0.18.1", features = ["verify"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
+ring = "0.17.14"
+subtle = "2.6.1"
+zeroize = "1.9.2"
+time = "0.3.55"
+
+# Serialization & CLI
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+
+# Errors & types
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+jiff = { version = "1.1.0", features = ["serde"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+tempfile = "3.27.0"
+
+# Observability
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "json"] }
+prometheus-client = "0.26.0"
+opentelemetry = "0.33.1"
+opentelemetry_sdk = "0.33.1"
+tracing-opentelemetry = "0.34.0"

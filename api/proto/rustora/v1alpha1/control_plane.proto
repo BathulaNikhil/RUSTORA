@@ -1,0 +1,127 @@
+syntax = "proto3";
+
+package rustora.v1alpha1;
+
+// Internal versioned control-plane metadata & health contract (ADR-014).
+// Breaking wire changes require a new package version (e.g., rustora.v1alpha2).
+service ControlPlaneMetaService {
+  // Returns build metadata, contract version, and truthful compatibility status.
+  rpc GetPlatformInfo(GetPlatformInfoRequest) returns (GetPlatformInfoResponse);
+
+  // Evaluates registered service health checks for internal gRPC callers.
+  rpc CheckHealth(CheckHealthRequest) returns (CheckHealthResponse);
+
+  // Reports current etcd-backed leader election state for this control-plane instance.
+  rpc GetLeadershipStatus(GetLeadershipStatusRequest) returns (GetLeadershipStatusResponse);
+}
+
+// Versioned authoritative cluster resource CRUD service backed by etcd (ADR-014, ADR-019).
+service ControlPlaneResourceService {
+  rpc CreateResource(CreateResourceRequest) returns (ResourceRecordResponse);
+  rpc GetResource(GetResourceRequest) returns (ResourceRecordResponse);
+  rpc ListResources(ListResourcesRequest) returns (ListResourcesResponse);
+  rpc UpdateResource(UpdateResourceRequest) returns (ResourceRecordResponse);
+  rpc DeleteResource(DeleteResourceRequest) returns (DeleteResourceResponse);
+}
+
+message GetPlatformInfoRequest {}
+
+message GetPlatformInfoResponse {
+  string product = 1;
+  string version = 2;
+  string api_group = 3;
+  string api_version = 4;
+  string compatibility_status = 5;
+  string architecture_phase = 6;
+}
+
+message CheckHealthRequest {
+  // Optional component name filter; empty checks overall service health.
+  string component = 1;
+}
+
+enum ServingStatus {
+  SERVING_STATUS_UNSPECIFIED = 0;
+  SERVING_STATUS_HEALTHY = 1;
+  SERVING_STATUS_DEGRADED = 2;
+  SERVING_STATUS_UNHEALTHY = 3;
+}
+
+message ComponentHealthStatus {
+  string name = 1;
+  ServingStatus status = 2;
+  string detail = 3;
+}
+
+message CheckHealthResponse {
+  ServingStatus status = 1;
+  repeated ComponentHealthStatus components = 2;
+}
+
+message GetLeadershipStatusRequest {}
+
+message GetLeadershipStatusResponse {
+  string election_name = 1;
+  string instance_id = 2;
+  bool is_leader = 3;
+  string current_leader_id = 4;
+  int64 lease_id = 5;
+  uint64 fencing_revision = 6;
+}
+
+message CreateResourceRequest {
+  string api_group = 1;
+  string resource_plural = 2;
+  string namespace = 3;
+  string name = 4;
+  // Canonical JSON representation of ObjectEnvelope<serde_json::Value, serde_json::Value>.
+  bytes payload_json = 5;
+}
+
+message GetResourceRequest {
+  string api_group = 1;
+  string resource_plural = 2;
+  string namespace = 3;
+  string name = 4;
+}
+
+message ListResourcesRequest {
+  string api_group = 1;
+  string resource_plural = 2;
+  string namespace = 3;
+  uint32 limit = 4;
+}
+
+message UpdateResourceRequest {
+  string api_group = 1;
+  string resource_plural = 2;
+  string namespace = 3;
+  string name = 4;
+  // Required optimistic concurrency revision matching authoritative etcd mod_revision.
+  uint64 expected_resource_version = 5;
+  bytes payload_json = 6;
+}
+
+message DeleteResourceRequest {
+  string api_group = 1;
+  string resource_plural = 2;
+  string namespace = 3;
+  string name = 4;
+  uint64 expected_resource_version = 5;
+}
+
+message ResourceRecordResponse {
+  string key = 1;
+  uint64 resource_version = 2;
+  bytes payload_json = 3;
+}
+
+message ListResourcesResponse {
+  repeated ResourceRecordResponse items = 1;
+  uint64 list_resource_version = 2;
+}
+
+message DeleteResourceResponse {
+  string key = 1;
+  uint64 deleted_at_revision = 2;
+}

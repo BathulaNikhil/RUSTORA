@@ -1,0 +1,21 @@
+[package]
+name = "rustora-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Deployable lightweight RUSTORA Linux worker node agent binary (ADR-022)."
+
+[lints]
+workspace = true
+
+[dependencies]
+rustora-adapters = { workspace = true }
+rustora-core = { workspace = true }
+rustora-node-agent = { workspace = true }
+rustora-observability = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

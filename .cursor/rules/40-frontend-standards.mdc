@@ -1,0 +1,14 @@
+---
+description: React, TypeScript, and Material UI standards for the RUSTORA management dashboard
+globs: "dashboard/**/*"
+alwaysApply: false
+---
+
+# Frontend Engineering Standards (`ADR-017`)
+
+- Stack: React + strict TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`) + Material UI (`@mui/material`).
+- Management-plane decoupling: The dashboard talks strictly to versioned REST/OpenAPI endpoints (`/api/v1alpha1/...`, `/healthz`, `/readyz`) via `src/api/`.
+- **UI Honesty:** Never render fabricated cluster nodes, fake pods, or simulated metrics as live cluster data. Clearly distinguish live API responses from unconfigured/offline states.
+- **Security:** Never embed secrets in `VITE_*` variables or client bundles; sanitize error display.
+- **Quality:** Every feature requires strict type-checking (`npm run typecheck`), ESLint (`npm run lint`), and Vitest component/unit tests (`npm run test`).
+- **Accessibility:** Use semantic landmarks, accessible labels, and WCAG 2.1 AA contrast.

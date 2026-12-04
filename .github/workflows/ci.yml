@@ -1,0 +1,196 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  rust-fmt:
+    name: Rust Format
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  rust-clippy:
+    name: Rust Clippy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc for etcd-client build script
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  rust-build-and-test:
+    name: Rust Build & Unit Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc for etcd-client build script
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked
+      - name: Smoke-check binaries
+        run: |
+          cargo run --locked -p rustora-control-plane -- --validate-config
+          cargo run --locked -p rustora-agent -- --preflight
+          cargo run --locked -p rustora-cli -- version
+
+  rust-etcd-integration:
+    name: Real etcd Integration & Leader Election Tests
+    runs-on: ubuntu-24.04
+    services:
+      etcd:
+        image: quay.io/coreos/etcd:v3.5.17
+        ports:
+          - 2379:2379
+        options: >-
+          --health-cmd "etcdctl --endpoints=http://127.0.0.1:2379 endpoint health"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+        env:
+          ETCD_NAME: ci-etcd
+          ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+          ETCD_ADVERTISE_CLIENT_URLS: http://127.0.0.1:2379
+          ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+          ETCD_INITIAL_ADVERTISE_PEER_URLS: http://127.0.0.1:2380
+          ETCD_INITIAL_CLUSTER: ci-etcd=http://127.0.0.1:2380
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc for etcd-client build script
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Run full real-etcd integration, concurrency, watch, security & leader election suite
+        env:
+          RUSTORA_TEST_ETCD_ENDPOINTS: http://127.0.0.1:2379
+        run: cargo test --locked -p rustora-integration-tests -- --include-ignored
+
+  gate-2b-linux-worker-validation:
+    name: Gate 2B Native Linux Worker Validation (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc and curl
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler curl
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt,clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify formatting and strict clippy on Linux
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run full workspace unit tests on Linux
+        run: cargo test --workspace --locked
+      - name: Run rustora-node-agent Linux Unix permissions, symlink, fsync, recovery & loopback tests
+        run: cargo test --locked -p rustora-node-agent -- --nocapture
+      - name: Verify real Linux SIGTERM graceful shutdown, 0700/0600 permissions & loopback diagnostics
+        run: |
+          set -euo pipefail
+          cargo build --locked -p rustora-agent
+          STATE_DIR="$(mktemp -d /tmp/rustora-gate2b-sigterm.XXXXXX)"
+          LOG_FILE="$(mktemp /tmp/rustora-gate2b-log.XXXXXX)"
+          trap 'rm -rf "$STATE_DIR" "$LOG_FILE"' EXIT
+
+          # 1. Confirm non-loopback bind is rejected by default
+          if ./target/debug/rustora-agent --preflight --bind 0.0.0.0:19091 --state-dir "$STATE_DIR"; then
+            echo "ERROR: expected non-loopback bind to be rejected" >&2
+            exit 1
+          fi
+
+          # 2. Launch real rustora-agent bound to loopback with JSON logs
+          ./target/debug/rustora-agent \
+            --node-name linux-worker-01 \
+            --bind 127.0.0.1:19091 \
+            --state-dir "$STATE_DIR/node-state" \
+            --shutdown-drain-timeout-secs 3 \
+            >"$LOG_FILE" 2>&1 &
+          AGENT_PID=$!
+
+          # 3. Wait for loopback /healthz, /readyz, /metrics
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:19091/healthz >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+          curl -fsS http://127.0.0.1:19091/healthz | grep -q '"nodeName":"linux-worker-01"'
+          curl -fsS http://127.0.0.1:19091/readyz | grep -q 'checkpoint_loaded'
+          curl -fsS http://127.0.0.1:19091/metrics | grep -q 'rustora_service_ready 1'
+
+          # 4. Verify real Linux POSIX 0700 dir and 0600 checkpoint modes
+          DIR_MODE="$(stat -c '%a' "$STATE_DIR/node-state")"
+          FILE_MODE="$(stat -c '%a' "$STATE_DIR/node-state/agent-checkpoint.json")"
+          test "$DIR_MODE" = "700"
+          test "$FILE_MODE" = "600"
+
+          # 5. Send real POSIX SIGTERM and verify clean exit code 0 & clean shutdown log
+          kill -TERM "$AGENT_PID"
+          wait "$AGENT_PID"
+          grep -q 'received SIGTERM; initiating graceful shutdown' "$LOG_FILE"
+          grep -q 'RUSTORA worker daemon shut down cleanly' "$LOG_FILE"
+
+  frontend-verify:
+    name: Frontend Typecheck, Lint, Test & Build
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test
+      - run: npm run build
+
+  contracts-check:
+    name: API & Governance Contracts Check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify canonical API contracts and ADRs exist
+        run: |
+          test -f api/openapi/v1alpha1/platform.openapi.yaml
+          test -f api/proto/rustora/v1alpha1/control_plane.proto
+          test -f api/proto/rustora/v1alpha1/node.proto
+          test -f docs/phase-0-closure-checklist.md
+          test -f docs/architecture/adrs/README.md
+          test -f docs/architecture/adrs/ADR-018-phase1-control-plane-boundaries.md
+          test -f docs/architecture/adrs/ADR-019-etcd-persistence-and-leader-election.md
+          test -f docs/architecture/adrs/ADR-020-security-oidc-rbac-mtls-audit.md
+          test -f docs/architecture/adrs/ADR-021-event-engine-delivery-semantics.md
+          test -f docs/architecture/adrs/ADR-022-phase2-worker-agent-architecture-and-boundaries.md
+          test -f docs/architecture/adrs/ADR-023-secure-node-enrollment-mtls-identity-and-revocation.md
+          test -f docs/architecture/adrs/ADR-024-cri-containerd-integration-and-linux-host-telemetry.md
+          test -f deny.toml

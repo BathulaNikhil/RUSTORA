@@ -1,0 +1,41 @@
+name: Engineering Task / Feature
+description: Propose a phase-aligned implementation slice or engineering task for RUSTORA.
+title: "[Phase X]: "
+labels: ["triage"]
+body:
+  - type: dropdown
+    id: phase
+    attributes:
+      label: Roadmap Phase
+      options:
+        - Phase 0 — Architecture & Governance
+        - Phase 1 — Control-Plane Foundation
+        - Phase 2 — Worker & Runtime
+        - Phase 3 — Workload APIs & Controllers
+        - Phase 4 — Scheduling
+        - Phase 5 — Networking
+        - Phase 6 — Storage
+        - Phase 7 — Reliability & Scaling
+        - Phase 8 — Security & Governance
+        - Phase 9 — Delivery & Developer Platform
+        - Phase 10 — Observability & Operations
+        - Phase 11 — Multi-Cluster & Universal Deployment
+        - Phase 12 — Intelligence & Optimization
+        - Phase 13 — Kubernetes Compatibility
+        - Phase 14 — Production Certification & Release
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope & Requirements Traceability
+      description: Link to docs/architecture/ requirements and affected crates/modules.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria & Required Tests
+      description: Concrete observable criteria and required unit/integration/E2E/failure tests.
+    validations:
+      required: true

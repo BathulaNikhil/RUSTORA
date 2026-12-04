@@ -1,0 +1,58 @@
+# Local development & integration dependency stack for RUSTORA.
+# Strictly for local developer/CI integration testing — NOT for production deployments.
+# Provide POSTGRES_PASSWORD via local .env or shell environment (never commit real secrets).
+
+services:
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.17
+    container_name: rustora-dev-etcd
+    command:
+      - /usr/local/bin/etcd
+      - --name=etcd-local-0
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://127.0.0.1:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://127.0.0.1:2380
+      - --initial-cluster=etcd-local-0=http://127.0.0.1:2380
+      - --initial-cluster-state=new
+    ports:
+      - "127.0.0.1:2379:2379"
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: rustora-dev-postgres
+    environment:
+      POSTGRES_DB: ${RUSTORA_DEV_PG_DB:-rustora_mgmt}
+      POSTGRES_USER: ${RUSTORA_DEV_PG_USER:-rustora}
+      POSTGRES_PASSWORD: ${RUSTORA_DEV_PG_PASSWORD:?Set RUSTORA_DEV_PG_PASSWORD in local environment}
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${RUSTORA_DEV_PG_USER:-rustora} -d ${RUSTORA_DEV_PG_DB:-rustora_mgmt}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    container_name: rustora-dev-prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  loki:
+    image: grafana/loki:3.4.2
+    container_name: rustora-dev-loki
+    ports:
+      - "127.0.0.1:3100:3100"
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    container_name: rustora-dev-grafana
+    ports:
+      - "127.0.0.1:3000:3000"

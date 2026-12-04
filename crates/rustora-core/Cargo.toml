@@ -1,0 +1,20 @@
+[package]
+name = "rustora-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Shared foundational primitives, typed errors, configuration, and resource contracts for RUSTORA."
+
+[lints]
+workspace = true
+
+[dependencies]
+jiff = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

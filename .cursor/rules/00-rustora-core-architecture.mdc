@@ -1,0 +1,18 @@
+---
+description: Core RUSTORA enterprise architecture principles, state boundaries, and non-negotiable engineering rules
+alwaysApply: true
+---
+
+# RUSTORA Core Architecture Rules
+
+RUSTORA is a full-scale enterprise container orchestration platform (15 phases, not an MVP).
+
+## Hard Architectural Boundaries
+
+1. **Authoritative State (`ADR-007`, `ADR-008`):** `etcd` is the sole authoritative store for cluster orchestration state. PostgreSQL is for management metadata, reporting, and cost projections only — never create dual writes or make control-plane scheduling/reconciliation depend on PostgreSQL.
+2. **Replaceable Integrations (`ADR-006`, `ADR-009`):** Container runtime (CRI / `containerd`), CNI (`Cilium` / `Calico`), CSI (`Longhorn` / generic CSI), and cloud providers MUST sit behind `rustora-adapters` traits.
+3. **Owned Control Plane:** RUSTORA owns its control plane, scheduler, and reconciliation loops.
+4. **Governed AI (`ADR-012`):** AI features are advisory by default and NEVER bypass RBAC, admission control, policy enforcement, or audit logging.
+5. **No Fake Production Features:** Never ship placeholder implementations presented as completed features or mocks in production execution paths.
+6. **Compatibility Honesty (`ADR-003`):** Never claim Kubernetes conformance or production readiness without repeatable passing test evidence.
+7. **Preserve Decisions:** Never delete or overwrite existing ADRs in `docs/architecture/06-ARCHITECTURE-DECISIONS.md`; propose refinements via numbered ADRs in `docs/architecture/adrs/` reviewed by the Principal Architect.

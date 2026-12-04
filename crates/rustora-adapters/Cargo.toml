@@ -1,0 +1,15 @@
+[package]
+name = "rustora-adapters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Replaceable infrastructure integration traits for CRI, CNI, CSI, and cloud/on-prem/edge providers."
+
+[lints]
+workspace = true
+
+[dependencies]
+rustora-core = { workspace = true }
+serde = { workspace = true }

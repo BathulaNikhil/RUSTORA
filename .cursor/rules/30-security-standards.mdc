@@ -1,0 +1,20 @@
+---
+description: Security engineering standards for identity, RBAC, secrets, audit, and supply chain
+globs: "crates/rustora-security/**/*.rs,crates/rustora-api/**/*.rs,SECURITY.md,deny.toml"
+alwaysApply: false
+---
+
+# Security Engineering Standards (`ADR-016`)
+
+- **Deny by default:** Authorization decisions must default to `Deny` when identity, policy, or scope is missing or ambiguous.
+- **Secret hygiene:** Never log, serialize into error responses, or attach secret values to Prometheus labels or audit payloads. Always wrap sensitive strings in `rustora_security::Redacted<T>`.
+- **Audit trail:** Security-sensitive operations must emit structured `AuditEvent` records containing principal, action, target resource, outcome, and correlation ID.
+- **Supply chain:** Never add wildcard crate versions (`*`) or unreviewed git dependencies; keep `deny.toml` and lockfiles clean.
+
+```rust
+// BAD: logs raw token
+tracing::info!(token = %config.oidc_client_secret, "connecting");
+
+// GOOD: Redacted<T> always prints [REDACTED]
+tracing::info!(secret = %config.oidc_client_secret, "connecting"); // where field is Redacted<String>
+```

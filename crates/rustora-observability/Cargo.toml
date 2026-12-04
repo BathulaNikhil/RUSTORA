@@ -1,0 +1,24 @@
+[package]
+name = "rustora-observability"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Structured tracing, OpenTelemetry hooks, Prometheus metrics, and health/readiness probes for RUSTORA."
+
+[lints]
+workspace = true
+
+[dependencies]
+rustora-core = { workspace = true }
+opentelemetry = { workspace = true }
+opentelemetry_sdk = { workspace = true }
+prometheus-client = { workspace = true }
+serde = { workspace = true }
+tracing = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

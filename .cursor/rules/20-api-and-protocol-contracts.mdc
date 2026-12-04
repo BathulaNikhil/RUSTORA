@@ -1,0 +1,14 @@
+---
+description: Versioned REST OpenAPI and gRPC Protobuf contract conventions
+globs: "api/**/*,crates/rustora-api/**/*.rs"
+alwaysApply: false
+---
+
+# API and Protocol Contract Conventions (`ADR-014`)
+
+- All external REST schemas live in `api/openapi/<version>/`; all internal gRPC schemas live in `api/proto/rustora/<version>/`.
+- Keep native RUSTORA APIs in `*.rustora.io` groups (`/api/v1alpha1/...`), strictly separated from future Kubernetes compatibility groups (`/api/v1`, `/apis/...`).
+- Every REST error MUST return `ApiErrorResponse` with stable `code`, sanitized `message`, HTTP `status`, and `requestId` — never raw stack traces or credentials.
+- Every gRPC error MUST map `RustoraError` deterministically through `rustora_api::grpc::error_to_status`.
+- Breaking schema changes require a new API/proto package version (`v1alpha2`, `v1beta1`, `v1`).
+- Discovery endpoints MUST report truthful compatibility status (`"unverified-foundation"` until conformance suites pass).

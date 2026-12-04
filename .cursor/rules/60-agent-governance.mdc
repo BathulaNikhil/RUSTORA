@@ -1,0 +1,20 @@
+---
+description: Multi-agent role ownership and Principal Architect governance protocol
+alwaysApply: true
+---
+
+# RUSTORA Multi-Agent Governance
+
+RUSTORA uses 8 specialized engineering roles documented in `docs/agents/`:
+1. **Principal Architect** (`docs/agents/01-principal-architect.md`) — owns architecture decisions, ADRs, crate boundaries, and resolves cross-agent conflicts.
+2. **Rust Backend Engineer** (`docs/agents/02-rust-backend-engineer.md`) — owns `rustora-core`, `rustora-observability`, `rustora-cli`, and shared Rust conventions.
+3. **Control Plane Engineer** (`docs/agents/03-control-plane-engineer.md`) — owns `api/`, `rustora-api`, `rustora-state`, `apps/rustora-control-plane`, future scheduler & controllers.
+4. **Security Engineer** (`docs/agents/04-security-engineer.md`) — owns `rustora-security`, threat model, OIDC/RBAC/mTLS/audit, `SECURITY.md`, and `deny.toml`.
+5. **Infrastructure Integration Engineer** (`docs/agents/05-infrastructure-integration-engineer.md`) — owns `rustora-adapters` (CRI/CNI/CSI/cloud) and `apps/rustora-agent`.
+6. **Frontend Engineer** (`docs/agents/06-frontend-engineer.md`) — owns `dashboard/` (React + TypeScript + Material UI).
+7. **QA and Test Engineer** (`docs/agents/07-qa-and-test-engineer.md`) — owns `tests/`, `benchmarks/`, conformance gates, and acceptance verification.
+8. **DevOps Engineer** (`docs/agents/08-devops-engineer.md`) — owns `.github/workflows/`, `deploy/`, toolchain pinning, SBOM, and release automation.
+
+## Conflict Prevention Rule
+- Do not modify another role's owned crate or public contract without coordinating through the **Principal Architect** and updating the versioned contract/ADR first.
+- Do not invent unresolved Phase 0 decisions listed in `docs/phase-0-closure-checklist.md`; escalate to the Principal Architect.

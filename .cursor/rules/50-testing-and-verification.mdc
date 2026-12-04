@@ -1,0 +1,13 @@
+---
+description: Testing, conformance, and verification conventions across Rust and frontend
+globs: "tests/**/*,**/*test*.rs,dashboard/**/*.test.ts*"
+alwaysApply: false
+---
+
+# Testing and Verification Rules
+
+- Never mark a feature complete without passing automated acceptance tests for implemented behavior.
+- **No mocks in production paths:** Test doubles and fake adapters MUST live exclusively under `#[cfg(test)]` or dedicated test-support targets, never compiled into production binaries.
+- Integration tests for state and management persistence must run against real `etcd` and `PostgreSQL` instances (see `deploy/local/docker-compose.yml`).
+- Always test error paths, input validation failures, secret redaction, and boundary edge cases alongside happy paths.
+- Record exact commands executed and pass/fail results when reporting verification.

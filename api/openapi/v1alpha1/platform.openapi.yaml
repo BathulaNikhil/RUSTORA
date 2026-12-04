@@ -1,0 +1,1135 @@
+openapi: 3.1.0
+info:
+  title: RUSTORA Control Plane API
+  version: 0.1.0-v1alpha1
+  summary: Versioned Phase 1 REST contract for control-plane health, leadership, and etcd-backed resource CRUD/watch.
+  description: |
+    Canonical REST contract for RUSTORA Phase 1 Control Plane implementation (ADR-014, ADR-019, ADR-020).
+    All resource endpoints require valid OIDC JWT authentication and deny-by-default RBAC authorization.
+    Kubernetes-compatible APIs remain excluded until UD-01 freezes the target release and conformance suites pass.
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local control-plane HTTP/TLS listener
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      operationId: getLiveness
+      summary: Process liveness probe
+      security: []
+      responses:
+        "200":
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthReport"
+  /readyz:
+    get:
+      operationId: getReadiness
+      summary: Readiness probe evaluating etcd connectivity and subsystem health
+      security: []
+      responses:
+        "200":
+          description: All registered readiness checks are healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthReport"
+        "503":
+          description: One or more readiness checks failed or are degraded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthReport"
+  /api/v1alpha1/meta:
+    get:
+      operationId: getPlatformMetadata
+      summary: Retrieve RUSTORA platform build metadata, active API groups, and truthful compatibility status
+      security: []
+      responses:
+        "200":
+          description: Platform metadata returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformMetadataResponse"
+  /api/v1alpha1/leadership:
+    get:
+      operationId: getLeadershipStatus
+      summary: Inspect current etcd-backed leader election state
+      responses:
+        "200":
+          description: Leadership status returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LeadershipStatus"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+  /api/v1alpha1/namespaces/{namespace}/resources/{resource}:
+    get:
+      operationId: listNamespacedResources
+      summary: List resources in a namespace from authoritative etcd state
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/ResourceParam"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+      responses:
+        "200":
+          description: Resource list with list resource version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      operationId: createNamespacedResource
+      summary: Create a new namespaced resource atomically via etcd CAS (MustNotExist)
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/ResourceParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResourceEnvelopeInput"
+      responses:
+        "201":
+          description: Resource created in etcd
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceEnvelopeOutput"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+  /api/v1alpha1/namespaces/{namespace}/resources/{resource}/{name}:
+    get:
+      operationId: getNamespacedResource
+      summary: Retrieve a single namespaced resource from authoritative etcd state
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/ResourceParam"
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: Resource retrieved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceEnvelopeOutput"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    put:
+      operationId: updateNamespacedResource
+      summary: Update a namespaced resource with strict optimistic concurrency (resourceVersion)
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/ResourceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResourceEnvelopeInput"
+      responses:
+        "200":
+          description: Resource updated in etcd
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceEnvelopeOutput"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+    delete:
+      operationId: deleteNamespacedResource
+      summary: Delete a namespaced resource from etcd (optionally enforcing expectedResourceVersion)
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/ResourceParam"
+        - $ref: "#/components/parameters/NameParam"
+        - name: resourceVersion
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Resource deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResourceResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+  /api/v1alpha1/namespaces/{namespace}/watch/{resource}:
+    get:
+      operationId: watchNamespacedResources
+      summary: Stream real-time etcd watch events for a namespaced resource collection via Server-Sent Events
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/ResourceParam"
+        - name: resourceVersion
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: text/event-stream of WatchEvent JSON payloads
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+  /api/v1alpha1/resources/{resource}:
+    post:
+      operationId: createClusterResource
+      summary: Create a cluster-scoped resource in etcd (MustNotExist CAS)
+      parameters:
+        - $ref: "#/components/parameters/ResourceParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResourceEnvelopeInput"
+      responses:
+        "201":
+          description: Resource created in etcd
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceEnvelopeOutput"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+    get:
+      operationId: listClusterResources
+      summary: List cluster-scoped resources in etcd with authoritative list revision
+      parameters:
+        - $ref: "#/components/parameters/ResourceParam"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Cluster resource collection and authoritative list resourceVersion
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+  /api/v1alpha1/resources/{resource}/{name}:
+    get:
+      operationId: getClusterResource
+      summary: Get a cluster-scoped resource from etcd
+      parameters:
+        - $ref: "#/components/parameters/ResourceParam"
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: Authoritative cluster resource envelope
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceEnvelopeOutput"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    put:
+      operationId: updateClusterResource
+      summary: Update a cluster-scoped resource using optimistic concurrency (resourceVersion CAS)
+      parameters:
+        - $ref: "#/components/parameters/ResourceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResourceEnvelopeInput"
+      responses:
+        "200":
+          description: Cluster resource updated in etcd
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceEnvelopeOutput"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+    delete:
+      operationId: deleteClusterResource
+      summary: Delete a cluster-scoped resource from etcd (optionally enforcing expectedResourceVersion)
+      parameters:
+        - $ref: "#/components/parameters/ResourceParam"
+        - $ref: "#/components/parameters/NameParam"
+        - name: resourceVersion
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Cluster resource deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResourceResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+  /api/v1alpha1/watch/{resource}:
+    get:
+      operationId: watchClusterResources
+      summary: Stream real-time etcd watch events for a cluster-scoped resource collection via Server-Sent Events
+      parameters:
+        - $ref: "#/components/parameters/ResourceParam"
+        - name: resourceVersion
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: text/event-stream of WatchEvent JSON payloads
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+  /api/v1alpha1/enrollments/tokens:
+    post:
+      operationId: createEnrollmentToken
+      summary: Mint a single-use, time-bounded bootstrap enrollment token for a Linux worker node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEnrollmentTokenRequest"
+      responses:
+        "201":
+          description: Bootstrap token minted (plaintext secret returned once)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateEnrollmentTokenResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+  /api/v1alpha1/enrollments:
+    post:
+      operationId: submitNodeEnrollment
+      summary: Submit a worker node CSR using a single-use bootstrap token and replay-protected nonce
+      security:
+        - bootstrapTokenAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NodeEnrollmentRequest"
+      responses:
+        "201":
+          description: Enrollment created (Pending or Issued under policy-gated auto-approve)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeEnrollmentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+    get:
+      operationId: listNodeEnrollments
+      summary: List node enrollment records (OIDC admin)
+      responses:
+        "200":
+          description: Node enrollment list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+  /api/v1alpha1/enrollments/{enrollmentId}:
+    get:
+      operationId: getNodeEnrollment
+      summary: Poll enrollment status and retrieve signed mTLS client certificate once issued
+      security:
+        - bootstrapTokenAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/EnrollmentIdParam"
+      responses:
+        "200":
+          description: Current enrollment status and issued certificate if approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeEnrollmentResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/v1alpha1/enrollments/{enrollmentId}/approve:
+    post:
+      operationId: approveNodeEnrollment
+      summary: Approve a pending worker enrollment and sign its CSR with the Cluster CA
+      parameters:
+        - $ref: "#/components/parameters/EnrollmentIdParam"
+      responses:
+        "200":
+          description: Enrollment approved and certificate issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeEnrollmentResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+  /api/v1alpha1/enrollments/{enrollmentId}/reject:
+    post:
+      operationId: rejectNodeEnrollment
+      summary: Reject a pending worker enrollment
+      parameters:
+        - $ref: "#/components/parameters/EnrollmentIdParam"
+      responses:
+        "200":
+          description: Enrollment rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeEnrollmentResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/v1alpha1/nodes:
+    get:
+      operationId: listNodes
+      summary: List all registered worker nodes and their lifecycle status
+      responses:
+        "200":
+          description: Registered nodes with authoritative list resourceVersion
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+  /api/v1alpha1/nodes/{name}:
+    get:
+      operationId: getNode
+      summary: Get authoritative node record, capacity, allocatable, and conditions
+      parameters:
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: Authoritative node envelope
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceEnvelopeOutput"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/v1alpha1/nodes/{name}/register:
+    put:
+      operationId: registerNode
+      summary: Idempotently register or reconnect an mTLS-authenticated worker node
+      security:
+        - mtlsClientCert: []
+      parameters:
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NodeRegistrationInput"
+      responses:
+        "200":
+          description: Node registered or updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceEnvelopeOutput"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+  /api/v1alpha1/nodes/{name}/heartbeat:
+    post:
+      operationId: submitNodeHeartbeat
+      summary: Submit periodic worker heartbeat, conditions, capacity, and runtime status over mTLS
+      security:
+        - mtlsClientCert: []
+      parameters:
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NodeHeartbeatInput"
+      responses:
+        "200":
+          description: Heartbeat accepted and node status reconciled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeHeartbeatResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/v1alpha1/nodes/{name}/credentials/renew:
+    post:
+      operationId: renewNodeCredentials
+      summary: Renew an active non-revoked worker mTLS certificate before expiration
+      security:
+        - mtlsClientCert: []
+      parameters:
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenewNodeCredentialRequest"
+      responses:
+        "200":
+          description: Renewed certificate issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeEnrollmentResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+  /api/v1alpha1/nodes/{name}/credentials/revoke:
+    post:
+      operationId: revokeNodeCredentials
+      summary: Immediately revoke a worker node certificate serial in etcd
+      parameters:
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: Node credentials revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevokeNodeCredentialResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+  /api/v1alpha1/nodes/{name}/workloads:
+    get:
+      operationId: listNodeWorkloads
+      summary: List desired container/pod workloads assigned to the authenticated worker node
+      security:
+        - mtlsClientCert: []
+      parameters:
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: Assigned workloads and authoritative list resourceVersion
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+  /api/v1alpha1/nodes/{name}/workloads/watch:
+    get:
+      operationId: watchNodeWorkloads
+      summary: Stream compaction-aware SSE workload assignment events for the authenticated worker node
+      security:
+        - mtlsClientCert: []
+      parameters:
+        - $ref: "#/components/parameters/NameParam"
+        - name: resourceVersion
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: text/event-stream of WatchEvent JSON payloads
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+  /api/v1alpha1/nodes/{name}/workloads/{namespace}/{workloadName}/status:
+    put:
+      operationId: reportNodeWorkloadStatus
+      summary: Report observed container/sandbox runtime status for an assigned workload over mTLS
+      security:
+        - mtlsClientCert: []
+      parameters:
+        - $ref: "#/components/parameters/NameParam"
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: workloadName
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NodeWorkloadStatusInput"
+      responses:
+        "200":
+          description: Workload status recorded in etcd
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceEnvelopeOutput"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    bootstrapTokenAuth:
+      type: http
+      scheme: bearer
+      description: Single-use time-bounded bootstrap token or scoped enrollment polling token
+    mtlsClientCert:
+      type: mutualTLS
+      description: Verified X.509 client certificate signed by the RUSTORA Cluster CA (CN=system:node:<name>)
+  parameters:
+    EnrollmentIdParam:
+      name: enrollmentId
+      in: path
+      required: true
+      schema:
+        type: string
+    NamespaceParam:
+      name: namespace
+      in: path
+      required: true
+      schema:
+        type: string
+    ResourceParam:
+      name: resource
+      in: path
+      required: true
+      schema:
+        type: string
+    NameParam:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+  responses:
+    BadRequestError:
+      description: Validation failure
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+    UnauthorizedError:
+      description: Missing or invalid OIDC/JWT credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+    ForbiddenError:
+      description: Denied by RBAC policy (deny-by-default)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+    NotFoundError:
+      description: Resource does not exist
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+    ConflictError:
+      description: Resource already exists or optimistic concurrency version mismatch
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+  schemas:
+    HealthState:
+      type: string
+      enum: [healthy, degraded, unhealthy]
+    ComponentHealth:
+      type: object
+      required: [name, status]
+      properties:
+        name:
+          type: string
+        status:
+          $ref: "#/components/schemas/HealthState"
+        detail:
+          type: string
+          nullable: true
+    HealthReport:
+      type: object
+      required: [status, components]
+      properties:
+        status:
+          $ref: "#/components/schemas/HealthState"
+        components:
+          type: array
+          items:
+            $ref: "#/components/schemas/ComponentHealth"
+    PlatformMetadataResponse:
+      type: object
+      required: [product, version, apiGroup, apiVersion, compatibilityStatus, architecturePhase]
+      properties:
+        product:
+          type: string
+        version:
+          type: string
+        apiGroup:
+          type: string
+        apiVersion:
+          type: string
+        compatibilityStatus:
+          type: string
+          enum: [unverified-foundation]
+        architecturePhase:
+          type: string
+    LeadershipStatus:
+      type: object
+      required: [electionName, instanceId, isLeader, leaseId, fencingRevision]
+      properties:
+        electionName:
+          type: string
+        instanceId:
+          type: string
+        isLeader:
+          type: boolean
+        currentLeaderId:
+          type: string
+          nullable: true
+        leaseId:
+          type: integer
+          format: int64
+        fencingRevision:
+          type: integer
+          format: int64
+    ResourceEnvelopeInput:
+      type: object
+      required: [kind, name, spec]
+      properties:
+        apiVersion:
+          type: string
+        kind:
+          type: string
+        name:
+          type: string
+        resourceVersion:
+          type: integer
+          format: int64
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        annotations:
+          type: object
+          additionalProperties:
+            type: string
+        spec:
+          type: object
+        status:
+          type: object
+          nullable: true
+    ResourceEnvelopeOutput:
+      type: object
+      required: [apiVersion, kind, metadata, spec]
+      properties:
+        apiVersion:
+          type: string
+        kind:
+          type: string
+        metadata:
+          type: object
+        spec:
+          type: object
+        status:
+          type: object
+          nullable: true
+    ResourceListResponse:
+      type: object
+      required: [resourceVersion, items]
+      properties:
+        resourceVersion:
+          type: integer
+          format: int64
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ResourceEnvelopeOutput"
+    DeleteResourceResponse:
+      type: object
+      required: [deleted, resourceVersion]
+      properties:
+        deleted:
+          type: boolean
+        resourceVersion:
+          type: integer
+          format: int64
+    ApiErrorResponse:
+      type: object
+      required: [code, message, status]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        status:
+          type: integer
+          format: int32
+        requestId:
+          type: string
+          nullable: true
+        details:
+          type: array
+          items:
+            type: object
+            required: [field, reason]
+            properties:
+              field:
+                type: string
+              reason:
+                type: string
+    CreateEnrollmentTokenRequest:
+      type: object
+      properties:
+        ttlSeconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          default: 900
+        autoApprove:
+          type: boolean
+          default: false
+        allowedNodeName:
+          type: string
+          nullable: true
+    CreateEnrollmentTokenResponse:
+      type: object
+      required: [tokenId, bootstrapToken, expiresAt, autoApprove]
+      properties:
+        tokenId:
+          type: string
+        bootstrapToken:
+          type: string
+          description: Returned once at creation time; never stored in plaintext
+        expiresAt:
+          type: string
+          format: date-time
+        autoApprove:
+          type: boolean
+        allowedNodeName:
+          type: string
+          nullable: true
+    NodeEnrollmentRequest:
+      type: object
+      required: [nodeName, nodeUid, csrPem, nonce]
+      properties:
+        nodeName:
+          type: string
+        nodeUid:
+          type: string
+          format: uuid
+        csrPem:
+          type: string
+        nonce:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+    NodeEnrollmentResponse:
+      type: object
+      required: [enrollmentId, nodeName, nodeUid, state]
+      properties:
+        enrollmentId:
+          type: string
+        nodeName:
+          type: string
+        nodeUid:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [Pending, Approved, Issued, Rejected, Revoked]
+        pollToken:
+          type: string
+          nullable: true
+        certificatePem:
+          type: string
+          nullable: true
+        caCertificatePem:
+          type: string
+          nullable: true
+        serialHex:
+          type: string
+          nullable: true
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+    RenewNodeCredentialRequest:
+      type: object
+      required: [csrPem]
+      properties:
+        csrPem:
+          type: string
+    RevokeNodeCredentialResponse:
+      type: object
+      required: [nodeName, revokedSerials, revokedAt]
+      properties:
+        nodeName:
+          type: string
+        revokedSerials:
+          type: array
+          items:
+            type: string
+        revokedAt:
+          type: string
+          format: date-time
+    NodeResources:
+      type: object
+      required: [cpuMillicores, memoryBytes, ephemeralStorageBytes, maxPods]
+      properties:
+        cpuMillicores:
+          type: integer
+          format: int64
+          minimum: 1
+        memoryBytes:
+          type: integer
+          format: int64
+          minimum: 1
+        ephemeralStorageBytes:
+          type: integer
+          format: int64
+          minimum: 1
+        maxPods:
+          type: integer
+          minimum: 1
+    NodeRegistrationInput:
+      type: object
+      required: [nodeUid, systemInfo, capacity, allocatable, conditions]
+      properties:
+        nodeUid:
+          type: string
+          format: uuid
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        annotations:
+          type: object
+          additionalProperties:
+            type: string
+        systemInfo:
+          type: object
+          required: [os, architecture, kernelVersion, cgroupVersion, runtimeName, runtimeVersion, agentVersion]
+          properties:
+            os:
+              type: string
+            architecture:
+              type: string
+            kernelVersion:
+              type: string
+            cgroupVersion:
+              type: string
+            runtimeName:
+              type: string
+            runtimeVersion:
+              type: string
+            agentVersion:
+              type: string
+        capacity:
+          $ref: "#/components/schemas/NodeResources"
+        allocatable:
+          $ref: "#/components/schemas/NodeResources"
+        conditions:
+          type: array
+          items:
+            type: object
+    NodeHeartbeatInput:
+      type: object
+      required: [nodeUid, capacity, allocatable, conditions]
+      properties:
+        nodeUid:
+          type: string
+          format: uuid
+        capacity:
+          $ref: "#/components/schemas/NodeResources"
+        allocatable:
+          $ref: "#/components/schemas/NodeResources"
+        conditions:
+          type: array
+          items:
+            type: object
+        runningContainers:
+          type: integer
+          minimum: 0
+    NodeHeartbeatResponse:
+      type: object
+      required: [phase, resourceVersion, nextHeartbeatSecs, serverTime]
+      properties:
+        phase:
+          type: string
+          enum: [Pending, Ready, NotReady, Unknown, Revoked]
+        resourceVersion:
+          type: integer
+          format: int64
+        nextHeartbeatSecs:
+          type: integer
+          minimum: 1
+        serverTime:
+          type: string
+          format: date-time
+    NodeWorkloadStatusInput:
+      type: object
+      required: [observedGeneration, phase, containers]
+      properties:
+        observedGeneration:
+          type: integer
+          format: int64
+        phase:
+          type: string
+          enum: [Pending, Pulling, Running, Succeeded, Failed, Terminating]
+        sandboxId:
+          type: string
+          nullable: true
+        message:
+          type: string
+          nullable: true
+        containers:
+          type: array
+          items:
+            type: object

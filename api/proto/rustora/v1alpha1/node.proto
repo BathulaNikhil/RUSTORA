@@ -1,0 +1,114 @@
+syntax = "proto3";
+
+package rustora.v1alpha1;
+
+// Versioned internal node lifecycle contract (ADR-014, ADR-022, ADR-023).
+//
+// In Phase 2, worker-to-control-plane communication uses HTTPS+mTLS REST/SSE
+// over the audited rustls server while --grpc-bind remains loopback-only until
+// Phase 3 wires and independently audits Tonic tls-ring mTLS. This schema keeps
+// typed internal Protobuf definitions synchronized with OpenAPI v1alpha1.
+service NodeLifecycleService {
+  rpc RegisterNode(RegisterNodeRequest) returns (NodeRecordResponse);
+  rpc SendHeartbeat(SendHeartbeatRequest) returns (SendHeartbeatResponse);
+  rpc ListNodeWorkloads(ListNodeWorkloadsRequest) returns (ListNodeWorkloadsResponse);
+  rpc ReportWorkloadStatus(ReportWorkloadStatusRequest) returns (ReportWorkloadStatusResponse);
+}
+
+enum NodePhase {
+  NODE_PHASE_UNSPECIFIED = 0;
+  NODE_PHASE_PENDING = 1;
+  NODE_PHASE_READY = 2;
+  NODE_PHASE_NOT_READY = 3;
+  NODE_PHASE_UNKNOWN = 4;
+  NODE_PHASE_REVOKED = 5;
+}
+
+enum ConditionState {
+  CONDITION_STATE_UNSPECIFIED = 0;
+  CONDITION_STATE_TRUE = 1;
+  CONDITION_STATE_FALSE = 2;
+  CONDITION_STATE_UNKNOWN = 3;
+}
+
+message NodeCondition {
+  string type = 1;
+  ConditionState status = 2;
+  string reason = 3;
+  string message = 4;
+  int64 last_transition_unix = 5;
+}
+
+message NodeResources {
+  uint64 cpu_millicores = 1;
+  uint64 memory_bytes = 2;
+  uint64 ephemeral_storage_bytes = 3;
+  uint32 max_pods = 4;
+}
+
+message NodeSystemInfo {
+  string os = 1;
+  string architecture = 2;
+  string kernel_version = 3;
+  string cgroup_version = 4;
+  string runtime_name = 5;
+  string runtime_version = 6;
+  string agent_version = 7;
+}
+
+message RegisterNodeRequest {
+  string node_name = 1;
+  string node_uid = 2;
+  map<string, string> labels = 3;
+  map<string, string> annotations = 4;
+  NodeSystemInfo system_info = 5;
+  NodeResources capacity = 6;
+  NodeResources allocatable = 7;
+  repeated NodeCondition conditions = 8;
+}
+
+message NodeRecordResponse {
+  string node_name = 1;
+  string node_uid = 2;
+  NodePhase phase = 3;
+  uint64 resource_version = 4;
+  int64 server_time_unix = 5;
+}
+
+message SendHeartbeatRequest {
+  string node_name = 1;
+  string node_uid = 2;
+  NodeResources capacity = 3;
+  NodeResources allocatable = 4;
+  repeated NodeCondition conditions = 5;
+  uint32 running_containers = 6;
+}
+
+message SendHeartbeatResponse {
+  NodePhase phase = 1;
+  uint64 resource_version = 2;
+  int64 next_heartbeat_secs = 3;
+  int64 server_time_unix = 4;
+}
+
+message ListNodeWorkloadsRequest {
+  string node_name = 1;
+}
+
+message ListNodeWorkloadsResponse {
+  // Canonical JSON representations of ObjectEnvelope<NodeWorkloadSpec, NodeWorkloadStatus>.
+  repeated bytes workload_envelopes_json = 1;
+  uint64 list_resource_version = 2;
+}
+
+message ReportWorkloadStatusRequest {
+  string node_name = 1;
+  string namespace = 2;
+  string workload_name = 3;
+  uint64 expected_resource_version = 4;
+  bytes status_json = 5;
+}
+
+message ReportWorkloadStatusResponse {
+  uint64 resource_version = 1;
+}
