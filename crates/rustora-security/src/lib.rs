@@ -14,13 +14,17 @@ pub mod authz;
 pub mod ca;
 pub mod enrollment;
 pub mod identity;
+pub mod mtls_authn;
 pub mod node_identity;
 pub mod rbac;
 pub mod secret;
 pub mod tls;
+pub mod worker_authz;
 
 pub use audit::{
-    AuditEvent, AuditOutcome, AuditSink, AuditStage, CompositeAuditSink, TracingAuditSink,
+    AUDIT_EVENT_SCHEMA_VERSION, AuditEvent, AuditFailureClass, AuditOutcome, AuditSink, AuditStage,
+    CompositeAuditSink, MAX_AUDIT_REASON_LEN, MAX_AUDIT_REQUEST_ID_LEN, TracingAuditSink,
+    sanitize_audit_text,
 };
 pub use authn::{AuthCredentials, Authenticator, OidcConfig, OidcJwtAuthenticator};
 pub use authz::{AccessRequest, Action, Authorizer, AuthzDecision, DenyAllAuthorizer, ResourceRef};
@@ -31,16 +35,26 @@ pub use ca::{
     generate_node_keypair_and_csr,
 };
 pub use enrollment::{
-    BOOTSTRAP_TOKEN_ID_HEX_LEN, BOOTSTRAP_TOKEN_PREFIX, BootstrapTokenCreateRequest,
-    BootstrapTokenPolicy, BootstrapTokenRecord, DEFAULT_BOOTSTRAP_TOKEN_TTL_SECS, EnrollmentRecord,
-    EnrollmentState, IssuedCertificateRecord, MAX_BOOTSTRAP_TOKEN_TTL_SECS,
-    MAX_ENROLLMENT_REASON_LEN, MIN_BOOTSTRAP_TOKEN_TTL_SECS, MintedBootstrapToken,
-    POLL_TOKEN_PREFIX, ParsedBootstrapToken, ParsedPollToken, TOKEN_SECRET_B64_LEN,
-    TOKEN_SECRET_BYTES, generate_bootstrap_token, generate_poll_token, parse_bootstrap_token,
-    parse_poll_token, sha256_token_secret_hex, validate_bootstrap_token_id,
-    validate_certificate_serial_hex, verify_token_secret_constant_time,
+    AdminRevocationRecord, BOOTSTRAP_TOKEN_ID_HEX_LEN, BOOTSTRAP_TOKEN_PREFIX,
+    BootstrapTokenCreateRequest, BootstrapTokenPolicy, BootstrapTokenRecord,
+    DEFAULT_BOOTSTRAP_TOKEN_TTL_SECS, DEFAULT_PENDING_ENROLLMENT_TTL_SECS,
+    DEFAULT_RENEWAL_OVERLAP_GRACE_SECS, EnrollmentDecisionRequest, EnrollmentPollView,
+    EnrollmentRecord, EnrollmentState, IssuedCertificateRecord, MAX_BOOTSTRAP_TOKEN_TTL_SECS,
+    MAX_ENROLLMENT_REASON_LEN, MAX_PENDING_ENROLLMENT_TTL_SECS, MAX_RENEWAL_OVERLAP_GRACE_SECS,
+    MAX_REVOCATION_OPERATION_ID_LEN, MIN_BOOTSTRAP_TOKEN_TTL_SECS, MIN_PENDING_ENROLLMENT_TTL_SECS,
+    MIN_REVOCATION_OPERATION_ID_LEN, MintedBootstrapToken, POLL_TOKEN_PREFIX, ParsedBootstrapToken,
+    ParsedPollToken, ParsedRevocationRecord, REVOCATION_RECORD_SCHEMA_VERSION,
+    REVOCATION_RECORD_SCHEMA_VERSION_V2, RevocationReasonCode, RevocationRecord, RevocationSource,
+    TOKEN_SECRET_B64_LEN, TOKEN_SECRET_BYTES, generate_bootstrap_token, generate_poll_token,
+    parse_bootstrap_token, parse_poll_token, parse_revocation_record_payload,
+    sha256_token_secret_hex, validate_bootstrap_token_id, validate_certificate_serial_hex,
+    validate_revocation_operation_id, verify_token_secret_constant_time,
 };
 pub use identity::{Principal, PrincipalKind, TenantScope};
+pub use mtls_authn::{
+    AuthenticatedNodeSession, ClientCertAuthenticator, RevocationLookup, RevocationStatus,
+    WorkerCertificateDirectory, auth_now_unix,
+};
 pub use node_identity::{
     ApprovedNodeKeyAlgorithm, AuditedNodeCa, MAX_NODE_CERT_PEM_BYTES, MAX_NODE_CSR_PEM_BYTES,
     NODE_ORGANIZATION, NodeIdentity, ValidatedNodeCsr, VerifiedNodeCertificate,
@@ -53,6 +67,12 @@ pub use rbac::{
 };
 pub use secret::Redacted;
 pub use tls::{
-    CertificateMetadata, CertificateProvider, FileCertificateProvider, build_client_tls_config,
-    build_server_tls_config, ensure_crypto_provider, inspect_pem_leaf_certificate,
+    CertificateMetadata, CertificateProvider, FileCertificateProvider, PeerClientCertificate,
+    build_client_tls_config, build_server_tls_config, ensure_crypto_provider,
+    inspect_pem_leaf_certificate,
+};
+pub use worker_authz::{
+    WorkerIdentityAssertion, WorkerOwnedScope, WorkerSelfOperation,
+    assert_resource_owned_by_session, authorize_worker_self_scope,
+    reject_worker_privilege_escalation, require_worker_session,
 };

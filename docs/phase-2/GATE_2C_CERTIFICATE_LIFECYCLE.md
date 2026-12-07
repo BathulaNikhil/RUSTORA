@@ -1,8 +1,8 @@
 # RUSTORA — Gate 2C Certificate Lifecycle, Rotation & Revocation
 
-- **Status:** Lifecycle Specification (Pre-Implementation — Awaiting Gate 2C Authorization)
+- **Status:** Historical lifecycle sketch — **superseded for Gate 2C.6 normative design by** `GATE_2C_6_CERTIFICATE_LIFECYCLE_ARCHITECTURE.md` + `ADR-026` (keyspace corrected to `security.rustora.io`; overlap/cache contracts refined)
 - **Owner:** Security Engineer & Principal Architect
-- **Traces to:** `ADR-020`, `ADR-023`, `crates/rustora-security/src/tls.rs` (`CertificateLifecycle`)
+- **Traces to:** `ADR-020`, `ADR-023`, `ADR-026`, `crates/rustora-security/src/tls.rs`
 
 ---
 

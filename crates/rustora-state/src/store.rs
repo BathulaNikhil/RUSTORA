@@ -67,6 +67,25 @@ pub struct WatchEvent {
     pub object: StoredObject,
 }
 
+/// Options for a revision-aware prefix list page (`etcd` Get with optional pinned revision).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ListOptions {
+    /// Maximum keys to return in this page. `0` means no server-side limit (single response).
+    pub limit: usize,
+    /// When set, all pages of a snapshot MUST pin this cluster revision for consistency.
+    pub revision: Option<ResourceVersion>,
+    /// Exclusive continuation key (`last_key + 0x00`) for subsequent pages within a prefix.
+    pub continue_after_key: Option<String>,
+}
+
+/// One page of a prefix listing, including whether additional pages exist at the same revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListPage {
+    pub objects: Vec<StoredObject>,
+    pub revision: ResourceVersion,
+    pub more: bool,
+}
+
 /// Boxed future helper for object-safe async storage contracts.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -86,6 +105,16 @@ pub trait StateStore: Send + Sync + std::fmt::Debug {
         prefix: &'a str,
         limit: usize,
     ) -> BoxFuture<'a, Result<(Vec<StoredObject>, ResourceVersion)>>;
+
+    /// Revision-aware prefix listing page used for gap-free snapshot → watch handoff.
+    ///
+    /// Callers that paginate MUST pin [`ListOptions::revision`] from the first page's
+    /// [`ListPage::revision`] on every subsequent page.
+    fn list_page<'a>(
+        &'a self,
+        prefix: &'a str,
+        options: ListOptions,
+    ) -> BoxFuture<'a, Result<ListPage>>;
 
     fn put<'a>(
         &'a self,

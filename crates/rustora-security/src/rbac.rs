@@ -329,6 +329,8 @@ mod tests {
                         Action::Patch,
                         Action::Delete,
                         Action::Approve,
+                        // Note: Action::Revoke is intentionally omitted here so tests prove
+                        // Delete does not imply Revoke (`ADR-028`).
                     ],
                 }],
             }],
@@ -345,6 +347,82 @@ mod tests {
                 subjects: vec![Subject::group("platform-admins")],
             }],
         }
+    }
+
+    #[test]
+    fn delete_permission_does_not_imply_revoke() -> Result<()> {
+        let authz = RbacAuthorizer::new(sample_policy());
+        let mut admin = Principal::new("alice@rustora.io", PrincipalKind::HumanOidc);
+        admin.groups = vec!["platform-admins".to_owned()];
+        let delete_ok = authz.authorize(&AccessRequest {
+            principal: admin.clone(),
+            action: Action::Delete,
+            resource: ResourceRef {
+                api_group: "security.rustora.io".to_owned(),
+                resource: "nodecredentials".to_owned(),
+                namespace: None,
+                name: Some("worker-01".to_owned()),
+            },
+        })?;
+        assert!(delete_ok.is_allowed());
+        let revoke_denied = authz.authorize(&AccessRequest {
+            principal: admin,
+            action: Action::Revoke,
+            resource: ResourceRef {
+                api_group: "security.rustora.io".to_owned(),
+                resource: "nodecredentials".to_owned(),
+                namespace: None,
+                name: Some("worker-01".to_owned()),
+            },
+        })?;
+        assert!(!revoke_denied.is_allowed());
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_revoke_verb_allows_nodecredentials() -> Result<()> {
+        let policy = RbacPolicy {
+            roles: vec![],
+            cluster_roles: vec![ClusterRole {
+                name: "cert-revoker".to_owned(),
+                rules: vec![PolicyRule {
+                    api_groups: vec!["security.rustora.io".to_owned()],
+                    resources: vec!["nodecredentials".to_owned()],
+                    verbs: vec![Action::Revoke],
+                }],
+            }],
+            role_bindings: vec![],
+            cluster_role_bindings: vec![ClusterRoleBinding {
+                name: "revokers".to_owned(),
+                cluster_role_name: "cert-revoker".to_owned(),
+                subjects: vec![Subject::user("revoker@rustora.io")],
+            }],
+        };
+        let authz = RbacAuthorizer::new(policy);
+        let actor = Principal::new("revoker@rustora.io", PrincipalKind::HumanOidc);
+        let allowed = authz.authorize(&AccessRequest {
+            principal: actor.clone(),
+            action: Action::Revoke,
+            resource: ResourceRef {
+                api_group: "security.rustora.io".to_owned(),
+                resource: "nodecredentials".to_owned(),
+                namespace: None,
+                name: Some("worker-01".to_owned()),
+            },
+        })?;
+        assert!(allowed.is_allowed());
+        let cross_resource = authz.authorize(&AccessRequest {
+            principal: actor,
+            action: Action::Revoke,
+            resource: ResourceRef {
+                api_group: "security.rustora.io".to_owned(),
+                resource: "enrollments".to_owned(),
+                namespace: None,
+                name: None,
+            },
+        })?;
+        assert!(!cross_resource.is_allowed());
+        Ok(())
     }
 
     #[test]

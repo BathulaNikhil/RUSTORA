@@ -17,6 +17,12 @@ pub enum Action {
     Patch,
     Delete,
     Approve,
+    /// Explicit administrative rejection of a pending enrollment request (Gate 2C.4).
+    Reject,
+    /// Administrative certificate serial revocation (`ADR-028` / Gate 2C.6.4).
+    ///
+    /// Distinct from [`Action::Delete`]: RBAC exact-match verbs do not inherit Revoke from Delete.
+    Revoke,
 }
 
 /// Target resource identifier for authorization checks.

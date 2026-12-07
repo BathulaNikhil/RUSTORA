@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::config::AgentConfig;
+use crate::credentials::CredentialManager;
 use crate::diagnostics::{DiagnosticsState, serve_diagnostics};
 use crate::executor::BoundedTaskExecutor;
 use crate::state::LocalStateStore;
@@ -133,6 +134,26 @@ impl WorkerDaemon {
             &config.state_dir,
             &config.node_name,
         )?);
+        // Crash-safe credential promotion recovery (`ADR-026` ROTATE-01 / WP 2C.6.3).
+        let credentials = CredentialManager::new(&config.state_dir);
+        let journal = credentials.recover_on_startup()?;
+        tracing::info!(
+            phase = ?journal.phase,
+            rotation_generation = journal.rotation_generation,
+            "worker credential rotation journal recovered"
+        );
+        // Gate 2C.6.6: inspect live credentials; never invent a new node_uid on failure.
+        let checkpoint = state_store.snapshot()?;
+        let expected =
+            rustora_security::NodeIdentity::new(&checkpoint.node_name, checkpoint.node_uid).ok();
+        let live_status = credentials
+            .inspect_live_credentials(expected.as_ref(), rustora_security::auth_now_unix());
+        if credentials.requires_bootstrap_reenroll(&live_status) {
+            tracing::warn!(
+                status = ?live_status,
+                "live worker credentials are not usable; bootstrap re-enrollment is required"
+            );
+        }
         let executor = BoundedTaskExecutor::new(config.max_concurrent_tasks)?;
         let metrics = PlatformMetrics::new("rustora-agent");
         let shutting_down = Arc::new(AtomicBool::new(false));

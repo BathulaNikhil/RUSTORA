@@ -138,6 +138,19 @@ pub struct PlatformMetrics {
     worker_node_capacity_memory_bytes: Gauge,
     worker_node_allocatable_memory_bytes: Gauge,
     worker_reconcile_queue_depth: Gauge,
+    // Gate 2C.6.5 revocation cache (bounded labels only — never serial/node identity).
+    revocation_cache_state: Gauge,
+    revocation_cache_applied_revision: Gauge,
+    revocation_cache_watch_connected: Gauge,
+    revocation_cache_entries: Gauge,
+    revocation_cache_reconnects_total: Counter,
+    revocation_cache_compaction_recoveries_total: Counter,
+    revocation_cache_snapshot_failures_total: Counter,
+    revocation_cache_event_failures_total: Counter,
+    revocation_cache_point_get_fallbacks_total: Counter,
+    revocation_cache_point_get_failures_total: Counter,
+    revocation_cache_fail_closed_total: Counter,
+    revocation_cache_snapshot_duration_seconds: Histogram,
 }
 
 impl PlatformMetrics {
@@ -316,6 +329,79 @@ impl PlatformMetrics {
             worker_reconcile_queue_depth.clone(),
         );
 
+        let revocation_cache_state: Gauge = Gauge::default();
+        sub_registry.register(
+            "revocation_cache_state",
+            "Revocation cache lifecycle state (0=stopped 1=initializing 2=healthy 3=degraded 4=resynchronizing)",
+            revocation_cache_state.clone(),
+        );
+        let revocation_cache_applied_revision: Gauge = Gauge::default();
+        sub_registry.register(
+            "revocation_cache_applied_revision",
+            "Last applied etcd revision for the local revocation cache",
+            revocation_cache_applied_revision.clone(),
+        );
+        let revocation_cache_watch_connected: Gauge = Gauge::default();
+        sub_registry.register(
+            "revocation_cache_watch_connected",
+            "1 when the revocation watch stream is connected, else 0",
+            revocation_cache_watch_connected.clone(),
+        );
+        let revocation_cache_entries: Gauge = Gauge::default();
+        sub_registry.register(
+            "revocation_cache_entries",
+            "Number of revocation serials currently held in the local cache",
+            revocation_cache_entries.clone(),
+        );
+        let revocation_cache_reconnects_total: Counter = Counter::default();
+        sub_registry.register(
+            "revocation_cache_reconnects",
+            "Total revocation watch reconnect attempts",
+            revocation_cache_reconnects_total.clone(),
+        );
+        let revocation_cache_compaction_recoveries_total: Counter = Counter::default();
+        sub_registry.register(
+            "revocation_cache_compaction_recoveries",
+            "Total successful revocation cache compaction recoveries (relist + rewatch)",
+            revocation_cache_compaction_recoveries_total.clone(),
+        );
+        let revocation_cache_snapshot_failures_total: Counter = Counter::default();
+        sub_registry.register(
+            "revocation_cache_snapshot_failures",
+            "Total failed revocation cache snapshot/list operations",
+            revocation_cache_snapshot_failures_total.clone(),
+        );
+        let revocation_cache_event_failures_total: Counter = Counter::default();
+        sub_registry.register(
+            "revocation_cache_event_failures",
+            "Total revocation watch event processing failures",
+            revocation_cache_event_failures_total.clone(),
+        );
+        let revocation_cache_point_get_fallbacks_total: Counter = Counter::default();
+        sub_registry.register(
+            "revocation_cache_point_get_fallbacks",
+            "Total authentication lookups that fell back to authoritative etcd point-get",
+            revocation_cache_point_get_fallbacks_total.clone(),
+        );
+        let revocation_cache_point_get_failures_total: Counter = Counter::default();
+        sub_registry.register(
+            "revocation_cache_point_get_failures",
+            "Total failed authoritative revocation point-get lookups",
+            revocation_cache_point_get_failures_total.clone(),
+        );
+        let revocation_cache_fail_closed_total: Counter = Counter::default();
+        sub_registry.register(
+            "revocation_cache_fail_closed",
+            "Total authentication denials caused by uncertain revocation state",
+            revocation_cache_fail_closed_total.clone(),
+        );
+        let revocation_cache_snapshot_duration_seconds = latency_histogram();
+        sub_registry.register(
+            "revocation_cache_snapshot_duration_seconds",
+            "Revocation cache snapshot duration in seconds",
+            revocation_cache_snapshot_duration_seconds.clone(),
+        );
+
         let build_info: Gauge = Gauge::default();
         build_info.set(1);
         sub_registry
@@ -347,6 +433,18 @@ impl PlatformMetrics {
             worker_node_capacity_memory_bytes,
             worker_node_allocatable_memory_bytes,
             worker_reconcile_queue_depth,
+            revocation_cache_state,
+            revocation_cache_applied_revision,
+            revocation_cache_watch_connected,
+            revocation_cache_entries,
+            revocation_cache_reconnects_total,
+            revocation_cache_compaction_recoveries_total,
+            revocation_cache_snapshot_failures_total,
+            revocation_cache_event_failures_total,
+            revocation_cache_point_get_fallbacks_total,
+            revocation_cache_point_get_failures_total,
+            revocation_cache_fail_closed_total,
+            revocation_cache_snapshot_duration_seconds,
         }
     }
 
@@ -503,6 +601,59 @@ impl PlatformMetrics {
     pub fn set_worker_reconcile_queue_depth(&self, depth: usize) {
         self.worker_reconcile_queue_depth
             .set(i64::try_from(depth).unwrap_or(i64::MAX));
+    }
+
+    /// Sets revocation cache lifecycle state gauge (`0..4`).
+    pub fn set_revocation_cache_state(&self, state_code: i64) {
+        self.revocation_cache_state.set(state_code);
+    }
+
+    pub fn set_revocation_cache_applied_revision(&self, revision: u64) {
+        self.revocation_cache_applied_revision
+            .set(i64::try_from(revision).unwrap_or(i64::MAX));
+    }
+
+    pub fn set_revocation_cache_watch_connected(&self, connected: bool) {
+        self.revocation_cache_watch_connected
+            .set(i64::from(connected));
+    }
+
+    pub fn set_revocation_cache_entries(&self, count: usize) {
+        self.revocation_cache_entries
+            .set(i64::try_from(count).unwrap_or(i64::MAX));
+    }
+
+    pub fn record_revocation_cache_reconnect(&self) {
+        self.revocation_cache_reconnects_total.inc();
+    }
+
+    pub fn record_revocation_cache_compaction_recovery(&self) {
+        self.revocation_cache_compaction_recoveries_total.inc();
+    }
+
+    pub fn record_revocation_cache_snapshot_failure(&self) {
+        self.revocation_cache_snapshot_failures_total.inc();
+    }
+
+    pub fn record_revocation_cache_event_failure(&self) {
+        self.revocation_cache_event_failures_total.inc();
+    }
+
+    pub fn record_revocation_cache_point_get_fallback(&self) {
+        self.revocation_cache_point_get_fallbacks_total.inc();
+    }
+
+    pub fn record_revocation_cache_point_get_failure(&self) {
+        self.revocation_cache_point_get_failures_total.inc();
+    }
+
+    pub fn record_revocation_cache_fail_closed(&self) {
+        self.revocation_cache_fail_closed_total.inc();
+    }
+
+    pub fn record_revocation_cache_snapshot_duration(&self, duration: Duration) {
+        self.revocation_cache_snapshot_duration_seconds
+            .observe(duration.as_secs_f64());
     }
 
     /// Encodes all registered metrics into OpenMetrics/Prometheus text format.

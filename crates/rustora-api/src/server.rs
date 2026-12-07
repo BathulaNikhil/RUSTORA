@@ -1,4 +1,9 @@
 //! HTTP and TLS/mTLS server runner with graceful shutdown and bounded connection draining (`ADR-020`).
+//!
+//! Gate 2C.5 WP2: after a successful rustls handshake, verified peer certificates are copied from
+//! `tls_stream.get_ref().1.peer_certificates()` into a per-connection
+//! [`rustora_security::PeerClientCertificate`] and inserted into each HTTP request's Axum
+//! extensions. Identity is never taken from HTTP headers/body/query.
 
 use std::future::{Future, IntoFuture};
 use std::sync::Arc;
@@ -11,6 +16,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoHttpBuilder;
 use rustls::ServerConfig;
 use rustora_core::{Result, RustoraError};
+use rustora_security::PeerClientCertificate;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
@@ -135,10 +141,29 @@ where
                             return;
                         }
                     };
+
+                    // Gate 2C.5 WP2: capture verified peer certs once per TLS connection.
+                    // rustls already rejected invalid presented certificates during handshake.
+                    // Missing client cert (OptionalVerified) => no extension (anonymous at TLS layer).
+                    let peer_client_cert = tls_stream
+                        .get_ref()
+                        .1
+                        .peer_certificates()
+                        .and_then(PeerClientCertificate::from_rustls_peer_certificates);
+
                     let io = TokioIo::new(tls_stream);
-                    let service = service_fn(move |req: hyper::Request<Incoming>| {
+                    let service = service_fn(move |mut req: hyper::Request<Incoming>| {
                         let router = app.clone();
-                        async move { router.oneshot(req).await }
+                        let peer_client_cert = peer_client_cert.clone();
+                        async move {
+                            // Always clear then set from the TLS connection so request-scoped
+                            // layers cannot inject or retain a forged PeerClientCertificate.
+                            req.extensions_mut().remove::<PeerClientCertificate>();
+                            if let Some(cert) = peer_client_cert {
+                                req.extensions_mut().insert(cert);
+                            }
+                            router.oneshot(req).await
+                        }
                     });
                     if let Err(err) = AutoHttpBuilder::new(TokioExecutor::new())
                         .serve_connection(io, service)

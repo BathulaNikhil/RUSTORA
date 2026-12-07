@@ -174,6 +174,17 @@ impl NodeIdentity {
         Ok(())
     }
 
+    /// Enforces canonical ownership by node UID (Gate 2C.5 WP4). Name matching alone is insufficient.
+    pub fn assert_matches_node_uid(&self, target_node_uid: Uuid) -> Result<()> {
+        validate_node_uid_v4(target_node_uid)?;
+        if self.node_uid != target_node_uid {
+            return Err(RustoraError::permission_denied(
+                "cross-node access denied: certificate node UID does not match target ownership",
+            ));
+        }
+        Ok(())
+    }
+
     /// Parses and validates a canonical `CommonName` (`system:node:<rfc1123-node-name>`).
     pub fn parse_common_name(cn: &str) -> Result<String> {
         let Some(name) = cn.strip_prefix(NODE_CN_PREFIX) else {
@@ -691,6 +702,7 @@ impl AuditedNodeCa {
         reason: String,
     ) -> Result<()> {
         let event = AuditEvent::new(request_id, actor, Action::Create, resource, outcome)
+            .with_source_component("audited_node_ca")
             .with_reason(reason);
         self.audit_sink.record(&event)
     }

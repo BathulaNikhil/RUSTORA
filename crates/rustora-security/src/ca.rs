@@ -1415,6 +1415,7 @@ mod tests {
             cert_path: Some(srv_cert_path),
             key_path: Some(srv_key_path),
             client_ca_path: Some(ca_path.clone()),
+            client_cert_mode: None,
         })?;
         let client_cfg =
             build_client_tls_config(&ca_path, Some(&node_chain_path), Some(&node_key_path))?;

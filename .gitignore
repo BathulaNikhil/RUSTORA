@@ -35,3 +35,8 @@ npm-debug.log*
 /tmp/
 /artifacts/
 sbom*.json
+
+# Local verification tooling (downloaded etcd binaries, WSL probe leftovers)
+.tools/
+tmp-g2c4-*
+tmp-wsl*

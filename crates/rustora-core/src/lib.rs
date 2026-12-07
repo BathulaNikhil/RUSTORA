@@ -10,7 +10,7 @@ pub mod platform;
 pub mod resource;
 pub mod retry;
 
-pub use config::{BindConfig, LogFormat, ServiceConfig, TlsConfig};
+pub use config::{BindConfig, ClientCertMode, LogFormat, ServiceConfig, TlsConfig};
 pub use error::{ErrorCode, ErrorDetail, Result, RustoraError};
 pub use node::{
     ContainerObservedState, ContainerSpec, EnrollmentState, NodeConditionType, NodeHeartbeatInput,

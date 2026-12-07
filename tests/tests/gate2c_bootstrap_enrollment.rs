@@ -2,6 +2,17 @@
 //! atomic single-use enrollment consumption, replay/concurrency prevention, restart durability,
 //! secret non-leakage, audit fail-closed enforcement, and certificate serial uniqueness.
 
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::doc_markdown,
+    clippy::similar_names,
+    clippy::too_many_lines,
+    clippy::format_push_string,
+    clippy::many_single_char_names
+)]
+
 mod common;
 
 use std::sync::{Arc, Mutex};

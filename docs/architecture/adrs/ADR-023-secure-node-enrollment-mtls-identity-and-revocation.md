@@ -70,3 +70,19 @@ Every issued worker client certificate MUST carry:
 ## 6. Validation Evidence
 
 - Gate 2C security tests: manual & auto-approve enrollment, single-use replay rejection, expired cert rejection, wrong-CA cert rejection, revoked serial immediate rejection, cross-node impersonation rejection, secret non-leakage in logs.
+
+---
+
+## Amendment A — Gate 2C.5 Decision Lock (2026-12-07) [Append-Only]
+
+**Status:** Accepted refinement of **implementation sequencing** only. Historical §§1–6 above are **not rewritten**.
+
+Gate 2C.5 WP0 locked five decisions in **`ADR-025`** (`ADR-025-gate-2c5-worker-mtls-authn-authz-decision-lock.md`):
+
+1. Shared HTTPS `OptionalVerified` (`allow_unauthenticated` WebPki verifier) with route-level worker enforcement (`PROPOSAL-2C5-TLS-01`).
+2. Temporary certificate→node directory via existing `IssuedCertificateRecord` + enrollment eligibility until Gate 2D (`PROPOSAL-2C5-DIR-01`).
+3. Fail-closed etcd **point-get** `RevocationLookup` until Gate 2C.6 `EtcdRevocationCache` (`PROPOSAL-2C5-REV-01`).
+4. Renew / rotate / revoke lifecycle handlers and watch cache owned by **Gate 2C.6**, not Gate 2C.5 (`PROPOSAL-2C5-SCOPE-01`). §3.5 remains the end-state architecture.
+5. Auth-gated stubs for the five OpenAPI `mtlsClientCert` worker operations; Gate 2D owns business logic (`PROPOSAL-2C5-ROUTE-01`).
+
+**Keyspace note:** Implemented revocation/issued-cert keys use `security.rustora.io` (`/rustora/v1/security.rustora.io/{issuedcertificates|revocations|enrollments}/cluster/<name>` via `EnrollmentStoreService`). §3.5’s `nodes.rustora.io/revocations` path describes the architectural registry concept; Gate 2C.5/2C.6 implementations must follow the **existing** `security.rustora.io` keys unless a future ADR migrates them.

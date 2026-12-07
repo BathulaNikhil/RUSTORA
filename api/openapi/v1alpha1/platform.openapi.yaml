@@ -458,6 +458,12 @@ paths:
       summary: Approve a pending worker enrollment and sign its CSR with the Cluster CA
       parameters:
         - $ref: "#/components/parameters/EnrollmentIdParam"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollmentDecisionRequest"
       responses:
         "200":
           description: Enrollment approved and certificate issued
@@ -473,12 +479,20 @@ paths:
           $ref: "#/components/responses/NotFoundError"
         "409":
           $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
   /api/v1alpha1/enrollments/{enrollmentId}/reject:
     post:
       operationId: rejectNodeEnrollment
       summary: Reject a pending worker enrollment
       parameters:
         - $ref: "#/components/parameters/EnrollmentIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollmentDecisionRequest"
       responses:
         "200":
           description: Enrollment rejected
@@ -492,6 +506,42 @@ paths:
           $ref: "#/components/responses/ForbiddenError"
         "404":
           $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+  /api/v1alpha1/enrollments/{enrollmentId}/recover-issuance:
+    post:
+      operationId: recoverNodeEnrollmentIssuanceAudit
+      summary: Recover a missing post-commit issuance audit without reusing the certificate serial
+      description: >
+        Authorized administrators use this endpoint when an enrollment is stuck in
+        `ISSUED_PENDING_AUDIT` after certificate material was committed but the required
+        audit record could not be written. Recovery re-emits the audit trail and transitions
+        to `ISSUED` without issuing a new certificate or reusing a different serial.
+      parameters:
+        - $ref: "#/components/parameters/EnrollmentIdParam"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollmentDecisionRequest"
+      responses:
+        "200":
+          description: Issuance audit recovered; enrollment is now Issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeEnrollmentResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
   /api/v1alpha1/nodes:
     get:
       operationId: listNodes
@@ -582,10 +632,40 @@ paths:
           $ref: "#/components/responses/ForbiddenError"
         "404":
           $ref: "#/components/responses/NotFoundError"
+  /api/v1alpha1/nodes/{name}/credentials:
+    get:
+      operationId: getNodeCredentials
+      summary: Deliver the worker's current issued public certificate material (idempotent)
+      description: >
+        Authenticated worker mTLS self-scope delivery of the active issued certificate chain
+        and CA bundle. Also triggers timer-only rotation grace supersession when due.
+        Never returns a private key.
+      security:
+        - mtlsClientCert: []
+      parameters:
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: Current public credential material
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RenewNodeCredentialResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
   /api/v1alpha1/nodes/{name}/credentials/renew:
     post:
       operationId: renewNodeCredentials
       summary: Renew an active non-revoked worker mTLS certificate before expiration
+      description: >
+        Requires a verified worker mTLS client certificate. Node identity is taken exclusively
+        from the authenticated TLS session (path `{name}` must match). Body contains only a
+        fresh PKCS#10 CSR for a newly generated keypair. Certificate TTL is CA-controlled;
+        callers must not supply expiry. Response never includes a private key.
       security:
         - mtlsClientCert: []
       parameters:
@@ -598,34 +678,67 @@ paths:
               $ref: "#/components/schemas/RenewNodeCredentialRequest"
       responses:
         "200":
-          description: Renewed certificate issued
+          description: Renewed certificate issued (public material only)
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/NodeEnrollmentResponse"
+                $ref: "#/components/schemas/RenewNodeCredentialResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
           $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
   /api/v1alpha1/nodes/{name}/credentials/revoke:
     post:
       operationId: revokeNodeCredentials
       summary: Immediately revoke a worker node certificate serial in etcd
+      description: >
+        Administrator OIDC Bearer revocation (`ADR-028`). Requires RBAC Action::Revoke on
+        security.rustora.io/nodecredentials/{name}. Mandatory Idempotency-Key header.
+        Writes create-only typed v2 revocation records; never returns private keys.
+        Emergency/Compromised reason codes force previous-in-grace serial revocation.
+        Does not tear down established TCP/TLS connections; next handshake/HTTP authn denies.
+      security:
+        - bearerAuth: []
       parameters:
         - $ref: "#/components/parameters/NameParam"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevokeNodeCredentialRequest"
       responses:
         "200":
-          description: Node credentials revoked
+          description: Node credentials revoked (or already revoked; idempotent)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/RevokeNodeCredentialResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
           $ref: "#/components/responses/ForbiddenError"
         "404":
           $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
   /api/v1alpha1/nodes/{name}/workloads:
     get:
       operationId: listNodeWorkloads
@@ -772,6 +885,12 @@ components:
             $ref: "#/components/schemas/ApiErrorResponse"
     ConflictError:
       description: Resource already exists or optimistic concurrency version mismatch
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+    ServiceUnavailableError:
+      description: Authoritative store or required audit sink unavailable; fail closed
       content:
         application/json:
           schema:
@@ -936,6 +1055,13 @@ components:
         allowedNodeName:
           type: string
           nullable: true
+    EnrollmentDecisionRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          nullable: true
+          description: Optional administrative reason (required for reject)
     CreateEnrollmentTokenResponse:
       type: object
       required: [tokenId, bootstrapToken, expiresAt, autoApprove]
@@ -983,7 +1109,12 @@ components:
           format: uuid
         state:
           type: string
-          enum: [Pending, Approved, Issued, Rejected, Revoked]
+          enum:
+            - PENDING
+            - ISSUED
+            - ISSUED_PENDING_AUDIT
+            - REJECTED
+            - REVOKED
         pollToken:
           type: string
           nullable: true
@@ -1006,9 +1137,69 @@ components:
       properties:
         csrPem:
           type: string
+          description: Fresh PKCS#10 CSR PEM for a newly generated worker keypair (max 16KiB)
+    RenewNodeCredentialResponse:
+      type: object
+      required: [enrollmentId, nodeName, nodeUid, state, rotationGeneration]
+      properties:
+        enrollmentId:
+          type: string
+          format: uuid
+        nodeName:
+          type: string
+        nodeUid:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [PENDING, ISSUED, ISSUED_PENDING_AUDIT, REJECTED, REVOKED]
+        certificatePem:
+          type: string
+          nullable: true
+          description: Issued certificate chain PEM (never a private key)
+        caCertificatePem:
+          type: string
+          nullable: true
+        serialHex:
+          type: string
+          nullable: true
+        expiresAtUnix:
+          type: integer
+          format: int64
+          nullable: true
+        previousSerialHex:
+          type: string
+          nullable: true
+        previousSerialValidUntilUnix:
+          type: integer
+          format: int64
+          nullable: true
+        rotationGeneration:
+          type: integer
+          format: int64
+          minimum: 0
+    RevokeNodeCredentialRequest:
+      type: object
+      required: [serialHex, reasonCode]
+      properties:
+        serialHex:
+          type: string
+        reasonCode:
+          type: string
+          enum: [Compromised, Decommissioned, Admin, Emergency, Other]
+        reasonDetail:
+          type: string
+          nullable: true
+        revokePreviousInGrace:
+          type: boolean
+          default: true
+        operationId:
+          type: string
+          description: Ignored when Idempotency-Key header is present
+          nullable: true
     RevokeNodeCredentialResponse:
       type: object
-      required: [nodeName, revokedSerials, revokedAt]
+      required: [nodeName, revokedSerials, revokedAt, operationId, alreadyRevoked]
       properties:
         nodeName:
           type: string
@@ -1019,6 +1210,10 @@ components:
         revokedAt:
           type: string
           format: date-time
+        operationId:
+          type: string
+        alreadyRevoked:
+          type: boolean
     NodeResources:
       type: object
       required: [cpuMillicores, memoryBytes, ephemeralStorageBytes, maxPods]

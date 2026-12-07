@@ -20,17 +20,18 @@ use jsonwebtoken::jwk::JwkSet;
 use rustora_api::proto::v1alpha1::control_plane_meta_service_server::ControlPlaneMetaServiceServer;
 use rustora_api::proto::v1alpha1::control_plane_resource_service_server::ControlPlaneResourceServiceServer;
 use rustora_api::{
-    ApiState, ControlPlaneMetaGrpcService, ControlPlaneResourceGrpcService, build_router,
-    serve_http,
+    ApiState, ControlPlaneMetaGrpcService, ControlPlaneResourceGrpcService,
+    apply_worker_mtls_security, build_router, build_worker_mtls_security_from_ca_files, serve_http,
 };
 use rustora_core::{
-    BindConfig, LogFormat, PlatformInfo, ResourceVersion, ServiceConfig, TlsConfig,
+    BindConfig, ClientCertMode, LogFormat, PlatformInfo, ResourceVersion, ServiceConfig, TlsConfig,
 };
 use rustora_events::{DomainEvent, EventEngine, EventType};
 use rustora_observability::{HealthRegistry, ObservabilityConfig, PlatformMetrics, init_tracing};
 use rustora_security::{
-    AuditSink, Authenticator, Authorizer, DenyAllAuthorizer, OidcConfig, OidcJwtAuthenticator,
-    RbacAuthorizer, RbacPolicy, TracingAuditSink, build_server_tls_config, ensure_crypto_provider,
+    AuditSink, Authenticator, Authorizer, BootstrapTokenPolicy, DenyAllAuthorizer, OidcConfig,
+    OidcJwtAuthenticator, RbacAuthorizer, RbacPolicy, TracingAuditSink, build_server_tls_config,
+    ensure_crypto_provider,
 };
 use rustora_state::{EtcdConfig, EtcdStateStore, LeaderElectionConfig, LeaderElector, StateStore};
 use tokio::net::TcpListener;
@@ -149,6 +150,18 @@ struct Args {
     #[arg(long, env = "RUSTORA_TLS_CLIENT_CA")]
     tls_client_ca: Option<PathBuf>,
 
+    /// Offline Root CA certificate PEM (required with Node Issuing Intermediate files for worker mTLS + enrollment).
+    #[arg(long, env = "RUSTORA_NODE_ROOT_CA_CERT")]
+    node_root_ca_cert: Option<PathBuf>,
+
+    /// Node Issuing Intermediate CA certificate PEM (Gate 2C `node-issuing-ca.crt`).
+    #[arg(long, env = "RUSTORA_NODE_ISSUING_CA_CERT")]
+    node_issuing_ca_cert: Option<PathBuf>,
+
+    /// Node Issuing Intermediate CA private key PEM (Gate 2C `node-issuing-ca.key`, mode 0600 on Unix).
+    #[arg(long, env = "RUSTORA_NODE_ISSUING_CA_KEY")]
+    node_issuing_ca_key: Option<PathBuf>,
+
     /// Structured log output format.
     #[arg(long, env = "RUSTORA_LOG_FORMAT", value_enum, default_value_t = CliLogFormat::Json)]
     log_format: CliLogFormat,
@@ -183,11 +196,19 @@ async fn main() -> anyhow::Result<()> {
     config.log_format = args.log_format.into();
     config.log_filter = args.log_filter;
     config.request_timeout_secs = args.request_timeout_secs;
+    // Gate 2C.5 WP1 (`ADR-025`): when a client CA trust bundle is configured, the shared HTTPS
+    // listener uses OptionalVerified — missing client certs are allowed at transport layer
+    // (OIDC/Bearer/bootstrap), while presented client certs are still fully verified.
+    let tls_client_ca = args.tls_client_ca.clone();
+    let tls_client_cert_mode = tls_client_ca
+        .as_ref()
+        .map(|_| ClientCertMode::OptionalVerified);
     config.tls = TlsConfig {
         enabled: args.tls_enabled,
         cert_path: args.tls_cert,
         key_path: args.tls_key,
-        client_ca_path: args.tls_client_ca,
+        client_ca_path: tls_client_ca.clone(),
+        client_cert_mode: tls_client_cert_mode,
     };
     config
         .validate()
@@ -201,6 +222,7 @@ async fn main() -> anyhow::Result<()> {
         cert_path: args.etcd_tls_cert,
         key_path: args.etcd_tls_key,
         client_ca_path: args.etcd_tls_ca,
+        client_cert_mode: None,
     };
     etcd_config
         .validate()
@@ -230,6 +252,26 @@ async fn main() -> anyhow::Result<()> {
                  protected gRPC services must not be exposed without an authentication configuration"
             );
         }
+    }
+
+    // Fail-closed config consistency for worker mTLS (also covered at runtime wiring).
+    let ca_complete = args.node_root_ca_cert.is_some()
+        && args.node_issuing_ca_cert.is_some()
+        && args.node_issuing_ca_key.is_some();
+    let ca_partial = args.node_root_ca_cert.is_some()
+        || args.node_issuing_ca_cert.is_some()
+        || args.node_issuing_ca_key.is_some();
+    if ca_partial && !ca_complete {
+        anyhow::bail!(
+            "incomplete Node Issuing CA configuration: provide all of \
+             --node-root-ca-cert, --node-issuing-ca-cert, and --node-issuing-ca-key together"
+        );
+    }
+    if tls_client_ca.is_some() && !ca_complete {
+        anyhow::bail!(
+            "OptionalVerified client CA requires Node Issuing CA files \
+             (--node-root-ca-cert, --node-issuing-ca-cert, --node-issuing-ca-key)"
+        );
     }
 
     if args.validate_config {
@@ -376,6 +418,58 @@ async fn main() -> anyhow::Result<()> {
         api_state = api_state.with_authenticator(Arc::clone(authn));
     }
 
+    // Gate 2C.5 WP7: wire EnrollmentService + ClientCertAuthenticator from approved CA files.
+    // When OptionalVerified client CA is configured, worker mTLS requires the full issuing CA
+    // material — refuse silent authenticator_not_configured fallback.
+    let node_ca_paths = (
+        args.node_root_ca_cert.as_ref(),
+        args.node_issuing_ca_cert.as_ref(),
+        args.node_issuing_ca_key.as_ref(),
+    );
+    let mut revocation_cache = None;
+    match node_ca_paths {
+        (Some(root), Some(cert), Some(key)) => {
+            let stack = build_worker_mtls_security_from_ca_files(
+                Arc::clone(&state_arc),
+                keyspace.clone(),
+                Arc::clone(&audit_sink),
+                metrics.clone(),
+                root,
+                cert,
+                key,
+                BootstrapTokenPolicy::default(),
+            )
+            .context(
+                "failed to construct EnrollmentService / ClientCertAuthenticator from Node CA files",
+            )?;
+            stack.revocation_cache.start().await;
+            revocation_cache = Some(Arc::clone(&stack.revocation_cache));
+            api_state = apply_worker_mtls_security(api_state, stack);
+            tracing::info!(
+                "wired Gate 2C.5 worker mTLS authenticator, enrollment service, and Gate 2C.6.5 revocation cache from Node Issuing CA"
+            );
+        }
+        (None, None, None) => {
+            if tls_client_ca.is_some() {
+                anyhow::bail!(
+                    "RUSTORA_TLS_CLIENT_CA / --tls-client-ca is set but Node Issuing CA files are missing: \
+                     require --node-root-ca-cert, --node-issuing-ca-cert, and --node-issuing-ca-key \
+                     (or RUSTORA_NODE_ROOT_CA_CERT / RUSTORA_NODE_ISSUING_CA_CERT / RUSTORA_NODE_ISSUING_CA_KEY). \
+                     Refusing to start with OptionalVerified client CA and no worker authenticator"
+                );
+            }
+            tracing::warn!(
+                "Node Issuing CA files not configured: enrollment and worker mTLS routes will fail closed"
+            );
+        }
+        _ => {
+            anyhow::bail!(
+                "incomplete Node Issuing CA configuration: provide all of \
+                 --node-root-ca-cert, --node-issuing-ca-cert, and --node-issuing-ca-key together"
+            );
+        }
+    }
+
     if !config.tls.enabled && !config.http_bind.address.ip().is_loopback() {
         tracing::warn!(
             bind = %config.http_bind.address,
@@ -458,6 +552,9 @@ async fn main() -> anyhow::Result<()> {
     let _ = shutdown_tx.send(());
     if let Some(handle) = grpc_task {
         let _ = handle.await;
+    }
+    if let Some(cache) = revocation_cache {
+        cache.stop().await;
     }
     events.shutdown().await;
     election_handle.shutdown().await;

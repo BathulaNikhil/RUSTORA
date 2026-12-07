@@ -45,6 +45,12 @@ pub const DEFAULT_BOOTSTRAP_TOKEN_TTL_SECS: u64 = 15 * 60;
 pub const MIN_BOOTSTRAP_TOKEN_TTL_SECS: u64 = 2;
 /// Maximum allowed bootstrap token TTL (24 hours).
 pub const MAX_BOOTSTRAP_TOKEN_TTL_SECS: u64 = 24 * 60 * 60;
+/// Default pending-enrollment approval window (15 minutes).
+pub const DEFAULT_PENDING_ENROLLMENT_TTL_SECS: u64 = 15 * 60;
+/// Minimum pending-enrollment approval window (2 seconds for expiry integration tests).
+pub const MIN_PENDING_ENROLLMENT_TTL_SECS: u64 = 2;
+/// Maximum pending-enrollment approval window (24 hours).
+pub const MAX_PENDING_ENROLLMENT_TTL_SECS: u64 = 24 * 60 * 60;
 /// Maximum length of token revocation or enrollment decision reason strings.
 pub const MAX_ENROLLMENT_REASON_LEN: usize = 256;
 
@@ -58,6 +64,8 @@ pub struct BootstrapTokenPolicy {
     /// Global authorization gate for automatic enrollment approval (default: `false`).
     /// Auto-approval succeeds ONLY when BOTH this flag AND the per-token grant are `true`.
     pub allow_global_auto_approve: bool,
+    /// Maximum age of a `Pending` enrollment before administrative approval is rejected.
+    pub pending_enrollment_ttl_secs: u64,
 }
 
 impl Default for BootstrapTokenPolicy {
@@ -67,6 +75,7 @@ impl Default for BootstrapTokenPolicy {
             min_ttl_secs: MIN_BOOTSTRAP_TOKEN_TTL_SECS,
             max_ttl_secs: MAX_BOOTSTRAP_TOKEN_TTL_SECS,
             allow_global_auto_approve: false,
+            pending_enrollment_ttl_secs: DEFAULT_PENDING_ENROLLMENT_TTL_SECS,
         }
     }
 }
@@ -98,6 +107,18 @@ impl BootstrapTokenPolicy {
                 RustoraError::invalid_argument("invalid bootstrap token policy").with_detail(
                     "default_ttl_secs",
                     "must fall within [min_ttl_secs, max_ttl_secs]",
+                ),
+            );
+        }
+        if self.pending_enrollment_ttl_secs < MIN_PENDING_ENROLLMENT_TTL_SECS
+            || self.pending_enrollment_ttl_secs > MAX_PENDING_ENROLLMENT_TTL_SECS
+        {
+            return Err(
+                RustoraError::invalid_argument("invalid bootstrap token policy").with_detail(
+                    "pending_enrollment_ttl_secs",
+                    format!(
+                        "must be between {MIN_PENDING_ENROLLMENT_TTL_SECS} and {MAX_PENDING_ENROLLMENT_TTL_SECS}"
+                    ),
                 ),
             );
         }
@@ -289,12 +310,63 @@ impl BootstrapTokenRecord {
 pub enum EnrollmentState {
     Pending,
     Issued,
+    /// Certificate material and serial registry entry are committed in `etcd`, but the
+    /// required post-commit audit record could not be written. The signed certificate MUST
+    /// NOT be returned to workers until an authorized administrator recovers the audit trail
+    /// (`recover_issuance_audit`). The existing certificate serial is NEVER reused or reissued.
+    IssuedPendingAudit,
     Rejected,
     Revoked,
 }
 
+impl EnrollmentState {
+    pub const fn is_terminal_rejection(&self) -> bool {
+        matches!(self, Self::Rejected | Self::Revoked)
+    }
+
+    pub const fn has_committed_certificate(&self) -> bool {
+        matches!(self, Self::Issued | Self::IssuedPendingAudit)
+    }
+
+    pub const fn exposes_certificate_material(&self) -> bool {
+        matches!(self, Self::Issued)
+    }
+
+    /// Gate 2C.5 WP3: only fully issued (audited) enrollments may authenticate via worker mTLS.
+    ///
+    /// `IssuedPendingAudit` is intentionally excluded until audit recovery completes.
+    pub const fn is_eligible_for_worker_mtls_auth(&self) -> bool {
+        matches!(self, Self::Issued)
+    }
+}
+
+/// Administrative decision payload for approve/reject/recover operations (Gate 2C.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnrollmentDecisionRequest {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Default dual-validity grace after successful renew before the prior serial is superseded
+/// (`ADR-026` / `PROPOSAL-2C6-OVERLAP-01`). Gate 2C.6.3 performs grace-end supersession.
+pub const DEFAULT_RENEWAL_OVERLAP_GRACE_SECS: i64 = 300;
+/// Schema version for typed v1 rotation-grace revocation payloads (`ADR-028`).
+pub const REVOCATION_RECORD_SCHEMA_VERSION: u32 = 1;
+/// Schema version for typed v2 admin/emergency revocation payloads (`ADR-028`).
+pub const REVOCATION_RECORD_SCHEMA_VERSION_V2: u32 = 2;
+/// Maximum allowed renew overlap grace (`ADR-026`).
+pub const MAX_RENEWAL_OVERLAP_GRACE_SECS: i64 = 3600;
+/// Minimum `Idempotency-Key` / `operationId` length (`ADR-028`).
+pub const MIN_REVOCATION_OPERATION_ID_LEN: usize = 8;
+/// Maximum `Idempotency-Key` / `operationId` length (`ADR-028`).
+pub const MAX_REVOCATION_OPERATION_ID_LEN: usize = 128;
+
 /// Authoritative worker enrollment record persisted atomically in `etcd` in the same
 /// transaction that marks the bootstrap token consumed.
+///
+/// Gate 2C.6 renew extends this record with optional previous-serial grace fields. Missing
+/// fields deserialize as absent/`0` for forward-compatible reads of Gate 2C.3–2C.5 records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnrollmentRecord {
@@ -309,6 +381,8 @@ pub struct EnrollmentRecord {
     pub state: EnrollmentState,
     pub created_at_unix: i64,
     pub updated_at_unix: i64,
+    /// Absolute unix expiry after which `Pending` enrollments can no longer be approved.
+    pub expires_at_unix: i64,
     pub issued_serial_hex: Option<String>,
     pub issued_not_before_unix: Option<i64>,
     pub issued_not_after_unix: Option<i64>,
@@ -316,6 +390,506 @@ pub struct EnrollmentRecord {
     pub issued_ca_bundle_pem: Option<String>,
     pub decision_by: Option<String>,
     pub decision_reason: Option<String>,
+    /// Prior leaf serial retained during post-renew dual-validity grace (`ADR-026`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_serial_hex: Option<String>,
+    /// Exclusive unix end of previous-serial authentication eligibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_serial_valid_until_unix: Option<i64>,
+    /// Monotonic renew counter (CAS concurrency / observability).
+    #[serde(default)]
+    pub rotation_generation: u64,
+}
+
+impl EnrollmentRecord {
+    /// Returns true when a `Pending` enrollment has exceeded its approval window.
+    pub fn is_pending_expired(&self, now_unix: i64) -> bool {
+        self.state == EnrollmentState::Pending && now_unix >= self.expires_at_unix
+    }
+
+    /// Whether `serial_hex` may authenticate: active issued serial (`Issued` only) or
+    /// previous serial still inside grace (`Issued` or renew-audit `IssuedPendingAudit`).
+    #[must_use]
+    pub fn accepts_serial_for_mtls(&self, serial_hex: &str, now_unix: i64) -> bool {
+        if self.state == EnrollmentState::Issued
+            && self.issued_serial_hex.as_deref() == Some(serial_hex)
+        {
+            return true;
+        }
+        self.previous_serial_in_grace(serial_hex, now_unix)
+    }
+
+    /// Previous serial is eligible only while `now_unix < previous_serial_valid_until_unix`.
+    ///
+    /// Allowed for `Issued` and for `IssuedPendingAudit` after a renew whose post-commit audit
+    /// failed, so the worker can keep authenticating with the prior leaf until audit recovery.
+    #[must_use]
+    pub fn previous_serial_in_grace(&self, serial_hex: &str, now_unix: i64) -> bool {
+        matches!(
+            (
+                self.state,
+                self.previous_serial_hex.as_deref(),
+                self.previous_serial_valid_until_unix,
+            ),
+            (
+                EnrollmentState::Issued | EnrollmentState::IssuedPendingAudit,
+                Some(prev),
+                Some(until),
+            ) if prev == serial_hex && now_unix < until
+        )
+    }
+
+    /// True when a previous serial is present and its grace window has elapsed (exclusive end).
+    #[must_use]
+    pub fn previous_grace_elapsed(&self, now_unix: i64) -> bool {
+        matches!(
+            (
+                self.previous_serial_hex.as_ref(),
+                self.previous_serial_valid_until_unix
+            ),
+            (Some(_), Some(until)) if now_unix >= until
+        )
+    }
+
+    /// True when the active issued leaf is past `notAfter` (exclusive end, server time).
+    #[must_use]
+    pub fn is_issued_certificate_expired(&self, now_unix: i64) -> bool {
+        matches!(self.issued_not_after_unix, Some(not_after) if now_unix >= not_after)
+    }
+
+    /// Whether this enrollment may be retired by a same-name / same-UID bootstrap recovery.
+    ///
+    /// Recoverable when revoked, rejected, expired-pending, or Issued with an expired leaf.
+    /// Live (unexpired) Issued enrollments are **not** recoverable — admin revoke first.
+    #[must_use]
+    pub fn is_recoverable_for_bootstrap_reenroll(&self, now_unix: i64) -> bool {
+        match self.state {
+            EnrollmentState::Revoked | EnrollmentState::Rejected => true,
+            EnrollmentState::Pending => self.is_pending_expired(now_unix),
+            EnrollmentState::Issued | EnrollmentState::IssuedPendingAudit => {
+                self.is_issued_certificate_expired(now_unix)
+            }
+        }
+    }
+
+    /// Validates that this Issued enrollment may renew at `now_unix` for `presenting_serial`.
+    pub fn assert_renewable(&self, presenting_serial: &str, now_unix: i64) -> Result<()> {
+        match self.state {
+            EnrollmentState::Issued => {}
+            EnrollmentState::IssuedPendingAudit => {
+                return Err(RustoraError::failed_precondition(
+                    "enrollment issuance audit is incomplete; renew is blocked until recovery",
+                ));
+            }
+            EnrollmentState::Pending => {
+                return Err(RustoraError::failed_precondition(
+                    "pending enrollment has no issued certificate to renew",
+                ));
+            }
+            EnrollmentState::Rejected => {
+                return Err(RustoraError::conflict(
+                    "rejected enrollment cannot renew credentials",
+                ));
+            }
+            EnrollmentState::Revoked => {
+                return Err(RustoraError::unauthenticated(
+                    "revoked enrollment cannot renew credentials",
+                ));
+            }
+        }
+        if self.issued_cert_chain_pem.is_none() || self.issued_ca_bundle_pem.is_none() {
+            return Err(RustoraError::internal(
+                "issued enrollment is missing committed certificate material",
+            ));
+        }
+        if self.is_issued_certificate_expired(now_unix) {
+            return Err(RustoraError::unauthenticated(
+                "expired worker certificate cannot renew; bootstrap re-enrollment is required",
+            ));
+        }
+        let Some(active) = self.issued_serial_hex.as_deref() else {
+            return Err(RustoraError::internal(
+                "issued enrollment is missing issued_serial_hex",
+            ));
+        };
+        if presenting_serial == active {
+            return Ok(());
+        }
+        if self.previous_serial_in_grace(presenting_serial, now_unix) {
+            return Ok(());
+        }
+        Err(RustoraError::unauthenticated(
+            "presenting certificate serial is not the active or grace-eligible serial for this enrollment",
+        ))
+    }
+
+    /// Validates that this enrollment may still be approved at `now_unix`.
+    pub fn assert_approvable(&self, now_unix: i64) -> Result<()> {
+        match self.state {
+            EnrollmentState::Pending => {
+                if now_unix >= self.expires_at_unix {
+                    return Err(RustoraError::failed_precondition(
+                        "pending enrollment has expired and can no longer be approved",
+                    ));
+                }
+                Ok(())
+            }
+            EnrollmentState::Issued | EnrollmentState::IssuedPendingAudit => {
+                Err(RustoraError::conflict(
+                    "enrollment has already been approved; duplicate certificate issuance is forbidden",
+                ))
+            }
+            EnrollmentState::Rejected => Err(RustoraError::conflict(
+                "enrollment was rejected and cannot be approved",
+            )),
+            EnrollmentState::Revoked => Err(RustoraError::conflict(
+                "enrollment was revoked and cannot be approved",
+            )),
+        }
+    }
+
+    /// Validates that this enrollment may still be rejected at `now_unix`.
+    pub fn assert_rejectable(&self) -> Result<()> {
+        match self.state {
+            EnrollmentState::Pending => Ok(()),
+            EnrollmentState::Issued | EnrollmentState::IssuedPendingAudit => {
+                Err(RustoraError::conflict(
+                    "enrollment already has a committed certificate and cannot be rejected",
+                ))
+            }
+            EnrollmentState::Rejected => {
+                Err(RustoraError::conflict("enrollment is already rejected"))
+            }
+            EnrollmentState::Revoked => {
+                Err(RustoraError::conflict("enrollment is already revoked"))
+            }
+        }
+    }
+
+    /// Validates that this enrollment is eligible for authorized issuance-audit recovery.
+    pub fn assert_recoverable_issuance_audit(&self) -> Result<()> {
+        match self.state {
+            EnrollmentState::IssuedPendingAudit => {
+                if self.issued_serial_hex.is_none()
+                    || self.issued_cert_chain_pem.is_none()
+                    || self.issued_ca_bundle_pem.is_none()
+                {
+                    return Err(RustoraError::internal(
+                        "IssuedPendingAudit enrollment is missing committed certificate material",
+                    ));
+                }
+                Ok(())
+            }
+            EnrollmentState::Issued => Err(RustoraError::conflict(
+                "enrollment audit trail is already complete",
+            )),
+            EnrollmentState::Pending => Err(RustoraError::failed_precondition(
+                "pending enrollment has no committed certificate to recover",
+            )),
+            EnrollmentState::Rejected | EnrollmentState::Revoked => Err(RustoraError::conflict(
+                "rejected or revoked enrollments cannot recover issuance audit",
+            )),
+        }
+    }
+
+    /// Builds a worker-visible poll view that NEVER returns certificate material for
+    /// `IssuedPendingAudit` (recoverable but un-audited) states.
+    pub fn to_poll_view(&self) -> EnrollmentPollView {
+        let expose_certs = self.state.exposes_certificate_material();
+        EnrollmentPollView {
+            enrollment_id: self.enrollment_id,
+            node_name: self.node_name.clone(),
+            node_uid: self.node_uid,
+            state: self.state,
+            created_at_unix: self.created_at_unix,
+            updated_at_unix: self.updated_at_unix,
+            expires_at_unix: self.expires_at_unix,
+            issued_serial_hex: if expose_certs {
+                self.issued_serial_hex.clone()
+            } else {
+                None
+            },
+            issued_not_before_unix: if expose_certs {
+                self.issued_not_before_unix
+            } else {
+                None
+            },
+            issued_not_after_unix: if expose_certs {
+                self.issued_not_after_unix
+            } else {
+                None
+            },
+            issued_cert_chain_pem: if expose_certs {
+                self.issued_cert_chain_pem.clone()
+            } else {
+                None
+            },
+            issued_ca_bundle_pem: if expose_certs {
+                self.issued_ca_bundle_pem.clone()
+            } else {
+                None
+            },
+            decision_reason: self.decision_reason.clone(),
+        }
+    }
+}
+
+/// Worker-safe enrollment status view returned by poll-token authenticated retrieval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnrollmentPollView {
+    pub enrollment_id: Uuid,
+    pub node_name: String,
+    pub node_uid: Uuid,
+    pub state: EnrollmentState,
+    pub created_at_unix: i64,
+    pub updated_at_unix: i64,
+    pub expires_at_unix: i64,
+    pub issued_serial_hex: Option<String>,
+    pub issued_not_before_unix: Option<i64>,
+    pub issued_not_after_unix: Option<i64>,
+    pub issued_cert_chain_pem: Option<String>,
+    pub issued_ca_bundle_pem: Option<String>,
+    pub decision_reason: Option<String>,
+}
+
+/// Closed admin-selectable / system revocation reason codes (`ADR-028`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub enum RevocationReasonCode {
+    Compromised,
+    Decommissioned,
+    Admin,
+    Emergency,
+    Other,
+    /// System / v1 grace only — not selectable by the admin API.
+    RotatedSuperseded,
+}
+
+impl RevocationReasonCode {
+    /// Whether this reason may appear in the administrator revoke request body.
+    #[must_use]
+    pub const fn is_admin_selectable(self) -> bool {
+        !matches!(self, Self::RotatedSuperseded)
+    }
+
+    /// Emergency/Compromised force previous-in-grace revocation (`ADR-028`).
+    #[must_use]
+    pub const fn forces_previous_in_grace_revoke(self) -> bool {
+        matches!(self, Self::Emergency | Self::Compromised)
+    }
+}
+
+/// Derived revocation source (`ADR-028`); never trusted from the client body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevocationSource {
+    AdminApi,
+    EmergencyApi,
+    RotationGrace,
+}
+
+impl RevocationSource {
+    #[must_use]
+    pub const fn from_admin_reason(reason: RevocationReasonCode) -> Self {
+        match reason {
+            RevocationReasonCode::Emergency => Self::EmergencyApi,
+            _ => Self::AdminApi,
+        }
+    }
+}
+
+/// Typed create-only v1 revocation payload (WP 2C.6.3 rotation grace supersession).
+///
+/// Key presence under `revocations/<serial>` remains the fail-closed authn authority.
+/// v1 records are immutable and must not be rewritten to v2 (`ADR-028`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevocationRecord {
+    pub schema_version: u32,
+    pub serial_hex: String,
+    pub revoked_at_unix: i64,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrollment_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_uid: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_generation: Option<u64>,
+}
+
+impl RevocationRecord {
+    #[must_use]
+    pub fn rotation_grace_superseded(
+        serial_hex: impl Into<String>,
+        revoked_at_unix: i64,
+        enrollment_id: Uuid,
+        node_uid: Uuid,
+        rotation_generation: u64,
+    ) -> Self {
+        Self {
+            schema_version: REVOCATION_RECORD_SCHEMA_VERSION,
+            serial_hex: serial_hex.into(),
+            revoked_at_unix,
+            reason: "rotation_grace_superseded".to_owned(),
+            enrollment_id: Some(enrollment_id),
+            node_uid: Some(node_uid),
+            rotation_generation: Some(rotation_generation),
+        }
+    }
+
+    /// Read-only interpretive mapping (`ADR-028`): v1 grace reason ≡ `RotatedSuperseded`.
+    #[must_use]
+    pub fn interpretive_reason_code(&self) -> Option<RevocationReasonCode> {
+        if self.schema_version == REVOCATION_RECORD_SCHEMA_VERSION
+            && self.reason == "rotation_grace_superseded"
+        {
+            Some(RevocationReasonCode::RotatedSuperseded)
+        } else {
+            None
+        }
+    }
+}
+
+/// Typed create-only v2 admin/emergency revocation payload (`ADR-028`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminRevocationRecord {
+    pub schema_version: u32,
+    pub serial_hex: String,
+    pub node_name: String,
+    pub node_uid: Uuid,
+    pub enrollment_id: Uuid,
+    pub issuer_serial_hex: String,
+    pub spki_sha256_hex: String,
+    pub revoked_at_unix: i64,
+    pub revoked_by: String,
+    pub revoked_by_kind: crate::identity::PrincipalKind,
+    pub reason_code: RevocationReasonCode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_detail: Option<String>,
+    pub source: RevocationSource,
+    pub operation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_generation: Option<u64>,
+}
+
+impl AdminRevocationRecord {
+    /// Validates required v2 invariants after construction / deserialization.
+    pub fn validate(&self) -> Result<()> {
+        if self.schema_version != REVOCATION_RECORD_SCHEMA_VERSION_V2 {
+            return Err(RustoraError::failed_precondition(format!(
+                "unsupported admin revocation schema version {}",
+                self.schema_version
+            )));
+        }
+        validate_certificate_serial_hex(&self.serial_hex)?;
+        validate_rfc1123_node_name(&self.node_name)?;
+        validate_node_uid_v4(self.node_uid)?;
+        if self.issuer_serial_hex.is_empty() || !is_lowercase_hex(&self.issuer_serial_hex) {
+            return Err(RustoraError::invalid_argument(
+                "issuerSerialHex must be non-empty lowercase hex",
+            ));
+        }
+        if self.spki_sha256_hex.len() != 64 || !is_lowercase_hex(&self.spki_sha256_hex) {
+            return Err(RustoraError::invalid_argument(
+                "spkiSha256Hex must be 64 lowercase hex characters",
+            ));
+        }
+        validate_revocation_operation_id(&self.operation_id)?;
+        if self.revoked_by.is_empty() || self.revoked_by.len() > 128 {
+            return Err(RustoraError::invalid_argument(
+                "revokedBy must be a non-empty sanitized subject <= 128 chars",
+            ));
+        }
+        if matches!(self.reason_code, RevocationReasonCode::Other)
+            && self
+                .reason_detail
+                .as_ref()
+                .is_none_or(|d| d.trim().is_empty())
+        {
+            return Err(RustoraError::invalid_argument(
+                "reasonDetail is required when reasonCode is Other",
+            ));
+        }
+        if let Some(detail) = &self.reason_detail
+            && detail.len() > MAX_ENROLLMENT_REASON_LEN
+        {
+            return Err(RustoraError::invalid_argument(format!(
+                "reasonDetail exceeds maximum length {MAX_ENROLLMENT_REASON_LEN}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Discriminated revocation payload for admin typed decode (`ADR-028`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedRevocationRecord {
+    V1(RevocationRecord),
+    V2(AdminRevocationRecord),
+}
+
+/// Parses a revocation etcd payload for admin inspection. Unknown versions fail closed.
+pub fn parse_revocation_record_payload(payload: &[u8]) -> Result<ParsedRevocationRecord> {
+    let value: serde_json::Value = serde_json::from_slice(payload).map_err(|err| {
+        RustoraError::failed_precondition(format!("corrupt revocation payload: {err}"))
+    })?;
+    let version = value
+        .get("schemaVersion")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| {
+            RustoraError::failed_precondition("revocation payload missing schemaVersion")
+        })?;
+    match version {
+        1 => {
+            let record: RevocationRecord = serde_json::from_value(value).map_err(|err| {
+                RustoraError::failed_precondition(format!("invalid v1 revocation record: {err}"))
+            })?;
+            if record.schema_version != REVOCATION_RECORD_SCHEMA_VERSION {
+                return Err(RustoraError::failed_precondition(
+                    "v1 revocation schemaVersion mismatch",
+                ));
+            }
+            Ok(ParsedRevocationRecord::V1(record))
+        }
+        2 => {
+            let record: AdminRevocationRecord = serde_json::from_value(value).map_err(|err| {
+                RustoraError::failed_precondition(format!("invalid v2 revocation record: {err}"))
+            })?;
+            record.validate()?;
+            Ok(ParsedRevocationRecord::V2(record))
+        }
+        other => Err(RustoraError::failed_precondition(format!(
+            "unsupported revocation schema version {other}"
+        ))),
+    }
+}
+
+/// Validates `Idempotency-Key` / operation ID (`ADR-028`: printable, 8..=128).
+pub fn validate_revocation_operation_id(operation_id: &str) -> Result<()> {
+    let len = operation_id.len();
+    if !(MIN_REVOCATION_OPERATION_ID_LEN..=MAX_REVOCATION_OPERATION_ID_LEN).contains(&len) {
+        return Err(RustoraError::invalid_argument(format!(
+            "Idempotency-Key must be {MIN_REVOCATION_OPERATION_ID_LEN}..={MAX_REVOCATION_OPERATION_ID_LEN} characters"
+        )));
+    }
+    if !operation_id
+        .chars()
+        .all(|c| c.is_ascii_graphic() && c != ' ')
+    {
+        return Err(RustoraError::invalid_argument(
+            "Idempotency-Key must be printable ASCII without spaces",
+        ));
+    }
+    Ok(())
+}
+
+fn is_lowercase_hex(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
 /// Authoritative issued certificate serial registry entry persisted in `etcd` with
@@ -570,6 +1144,7 @@ const fn decode_hex_nibble(b: u8) -> Option<u8> {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use std::collections::HashSet;
 
@@ -736,6 +1311,163 @@ mod tests {
                 .verify_usable_for_enrollment(&parsed.secret, &worker1, 1500)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn enrollment_state_machine_enforces_approval_rejection_and_recovery_rules() -> Result<()> {
+        let enrollment_id = Uuid::new_v4();
+        let pending = EnrollmentRecord {
+            enrollment_id,
+            token_id: "aa".repeat(16),
+            node_name: "worker-01".to_owned(),
+            node_uid: Uuid::new_v4(),
+            csr_pem: "csr".to_owned(),
+            csr_spki_sha256_hex: "bb".repeat(32),
+            poll_token_sha256_hex: "cc".repeat(32),
+            auto_approve_effective: false,
+            state: EnrollmentState::Pending,
+            created_at_unix: 1000,
+            updated_at_unix: 1000,
+            expires_at_unix: 2000,
+            issued_serial_hex: None,
+            issued_not_before_unix: None,
+            issued_not_after_unix: None,
+            issued_cert_chain_pem: None,
+            issued_ca_bundle_pem: None,
+            decision_by: None,
+            decision_reason: None,
+            previous_serial_hex: None,
+            previous_serial_valid_until_unix: None,
+            rotation_generation: 0,
+        };
+        pending.assert_approvable(1500)?;
+        pending.assert_rejectable()?;
+        assert!(pending.assert_approvable(2000).is_err());
+        assert!(pending.assert_recoverable_issuance_audit().is_err());
+
+        let mut rejected = pending.clone();
+        rejected.state = EnrollmentState::Rejected;
+        assert!(rejected.assert_approvable(1500).is_err());
+        assert!(rejected.assert_rejectable().is_err());
+
+        let mut issued = pending.clone();
+        issued.state = EnrollmentState::Issued;
+        issued.issued_serial_hex = Some("dd".repeat(16));
+        issued.issued_cert_chain_pem = Some("CERT".to_owned());
+        issued.issued_ca_bundle_pem = Some("CA".to_owned());
+        assert!(issued.assert_approvable(1500).is_err());
+        assert!(issued.assert_rejectable().is_err());
+        assert!(issued.to_poll_view().issued_cert_chain_pem.is_some());
+
+        assert!(
+            issued
+                .assert_renewable("dd".repeat(16).as_str(), 1500)
+                .is_ok()
+        );
+        assert!(
+            issued
+                .assert_renewable("ee".repeat(16).as_str(), 1500)
+                .is_err()
+        );
+        let mut with_prev = issued.clone();
+        with_prev.previous_serial_hex = Some("ee".repeat(16));
+        with_prev.previous_serial_valid_until_unix = Some(1600);
+        assert!(with_prev.accepts_serial_for_mtls("ee".repeat(16).as_str(), 1500));
+        assert!(!with_prev.accepts_serial_for_mtls("ee".repeat(16).as_str(), 1600));
+        assert!(
+            with_prev
+                .assert_renewable("ee".repeat(16).as_str(), 1500)
+                .is_ok()
+        );
+
+        // Gate 2C.6.6 — expiry blocks renew; expired Issued is recoverable for bootstrap.
+        let mut expired = issued.clone();
+        expired.issued_not_after_unix = Some(1400);
+        assert!(expired.is_issued_certificate_expired(1400));
+        assert!(expired.is_recoverable_for_bootstrap_reenroll(1400));
+        assert!(!expired.is_recoverable_for_bootstrap_reenroll(1399));
+        let renew_err = expired
+            .assert_renewable("dd".repeat(16).as_str(), 1400)
+            .expect_err("expired must not renew");
+        assert_eq!(
+            renew_err.code(),
+            rustora_core::ErrorCode::Unauthenticated,
+            "{}",
+            renew_err.message()
+        );
+        assert!(renew_err.message().contains("bootstrap re-enrollment"));
+
+        let mut revoked = issued.clone();
+        revoked.state = EnrollmentState::Revoked;
+        assert!(revoked.is_recoverable_for_bootstrap_reenroll(1500));
+        assert!(
+            revoked
+                .assert_renewable("dd".repeat(16).as_str(), 1500)
+                .is_err()
+        );
+
+        let mut pending_audit = issued.clone();
+        pending_audit.state = EnrollmentState::IssuedPendingAudit;
+        pending_audit.assert_recoverable_issuance_audit()?;
+        assert!(pending_audit.assert_approvable(1500).is_err());
+        assert!(pending_audit.assert_rejectable().is_err());
+        assert!(pending_audit.to_poll_view().issued_cert_chain_pem.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn parses_v1_and_v2_revocation_records_and_rejects_unknown() -> Result<()> {
+        let v1 = RevocationRecord::rotation_grace_superseded(
+            "aa".repeat(16),
+            100,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            1,
+        );
+        let bytes = serde_json::to_vec(&v1).expect("serialize v1");
+        match parse_revocation_record_payload(&bytes)? {
+            ParsedRevocationRecord::V1(parsed) => {
+                assert_eq!(
+                    parsed.interpretive_reason_code(),
+                    Some(RevocationReasonCode::RotatedSuperseded)
+                );
+            }
+            ParsedRevocationRecord::V2(_) => {
+                return Err(RustoraError::internal("expected v1 revocation parse"));
+            }
+        }
+
+        let v2 = AdminRevocationRecord {
+            schema_version: REVOCATION_RECORD_SCHEMA_VERSION_V2,
+            serial_hex: "bb".repeat(16),
+            node_name: "worker-01".to_owned(),
+            node_uid: Uuid::new_v4(),
+            enrollment_id: Uuid::new_v4(),
+            issuer_serial_hex: "cc".repeat(16),
+            spki_sha256_hex: "dd".repeat(32),
+            revoked_at_unix: 200,
+            revoked_by: "admin@rustora.io".to_owned(),
+            revoked_by_kind: crate::identity::PrincipalKind::HumanOidc,
+            reason_code: RevocationReasonCode::Admin,
+            reason_detail: None,
+            source: RevocationSource::AdminApi,
+            operation_id: "operation-123456".to_owned(),
+            rotation_generation: Some(2),
+        };
+        v2.validate()?;
+        let bytes = serde_json::to_vec(&v2).expect("serialize v2");
+        assert!(matches!(
+            parse_revocation_record_payload(&bytes)?,
+            ParsedRevocationRecord::V2(_)
+        ));
+
+        let unknown = br#"{"schemaVersion":99,"serialHex":"aa"}"#;
+        assert!(parse_revocation_record_payload(unknown).is_err());
+        assert!(validate_revocation_operation_id("short").is_err());
+        assert!(validate_revocation_operation_id("long-enough-key").is_ok());
+        assert!(!RevocationReasonCode::RotatedSuperseded.is_admin_selectable());
+        assert!(RevocationReasonCode::Emergency.forces_previous_in_grace_revoke());
         Ok(())
     }
 }

@@ -55,3 +55,11 @@ Phase 1 requires real authentication, deny-by-default RBAC authorization, TLS/mT
 ## 6. Validation Evidence
 
 - Security unit and API integration tests prove valid JWT acceptance, expired/tampered/wrong-issuer/wrong-audience rejection, RBAC allow/deny scoping across namespaces and cluster scope, real `rustls` TLS/mTLS handshakes, X.509 expiry inspection, and audit event generation.
+
+---
+
+## Amendment A — Gate 2C.5 Worker mTLS Path (2026-12-07) [Append-Only]
+
+**Status:** Accepted sequencing note. §§1–6 above are **not rewritten**.
+
+Phase 1 Bearer OIDC + RBAC + TLS foundations remain authoritative for human/service callers. Gate 2C.5 adds a parallel **worker mTLS** authentication path (`ClientCertAuthenticator`, `PrincipalKind::WorkerNode`) under **`ADR-025`**, without replacing OIDC routes or permitting workers to inherit administrator privileges. Shared-listener OptionalVerified client auth and peer-extension identity rules are specified in ADR-025 / ADR-023 Amendment A.

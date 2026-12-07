@@ -20,8 +20,8 @@ use rustora_events::{DomainEvent, EventEngine, EventType};
 use rustora_observability::{HealthRegistry, PlatformMetrics};
 use rustora_security::{
     AccessRequest, Action, AuditEvent, AuditOutcome, AuditSink, AuthCredentials, Authenticator,
-    Authorizer, AuthzDecision, DenyAllAuthorizer, Principal, PrincipalKind, ResourceRef,
-    TracingAuditSink,
+    Authorizer, AuthzDecision, ClientCertAuthenticator, DenyAllAuthorizer, Principal,
+    PrincipalKind, ResourceRef, TracingAuditSink,
 };
 use rustora_state::{CompareAndSwap, Keyspace, LeadershipState, StateStore};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,11 @@ use tower_http::request_id::{
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
+
+use crate::admin_credential_routes::admin_credential_routes;
+use crate::enrollment_routes::enrollment_routes;
+use crate::enrollment_store::EnrollmentService;
+use crate::worker_routes::worker_routes;
 
 /// Header used to correlate requests across API responses, logs, events, and audit records.
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
@@ -55,6 +60,10 @@ pub struct ApiState {
     pub events: EventEngine,
     pub leadership: Option<watch::Receiver<LeadershipState>>,
     pub shutdown_rx: Option<watch::Receiver<bool>>,
+    /// Gate 2C.4 enrollment approval workflow service (optional until wired by control plane).
+    pub enrollment_service: Option<EnrollmentService>,
+    /// Gate 2C.5 WP3/WP4 worker mTLS authenticator (optional; required for worker-protected nests).
+    pub client_cert_authenticator: Option<Arc<ClientCertAuthenticator>>,
 }
 
 impl ApiState {
@@ -77,6 +86,8 @@ impl ApiState {
             events,
             leadership: None,
             shutdown_rx: None,
+            enrollment_service: None,
+            client_cert_authenticator: None,
         }
     }
 
@@ -119,6 +130,21 @@ impl ApiState {
     /// terminate immediately when graceful server shutdown begins.
     pub fn with_shutdown(mut self, shutdown_rx: watch::Receiver<bool>) -> Self {
         self.shutdown_rx = Some(shutdown_rx);
+        self
+    }
+
+    /// Attaches the Gate 2C.4 [`EnrollmentService`] used by enrollment approval routes.
+    pub fn with_enrollment_service(mut self, enrollment_service: EnrollmentService) -> Self {
+        self.enrollment_service = Some(enrollment_service);
+        self
+    }
+
+    /// Attaches the Gate 2C.5 [`ClientCertAuthenticator`] for opt-in worker mTLS authorization.
+    pub fn with_client_cert_authenticator(
+        mut self,
+        authenticator: Arc<ClientCertAuthenticator>,
+    ) -> Self {
+        self.client_cert_authenticator = Some(authenticator);
         self
     }
 }
@@ -219,10 +245,17 @@ impl MakeRequestId for UuidRequestIdGenerator {
 ///   - Namespaced CRUD: `/api/v1alpha1/namespaces/{namespace}/resources/{resource}` & `/{name}`
 ///   - Namespaced Watch (SSE): `/api/v1alpha1/namespaces/{namespace}/watch/{resource}`
 ///   - Cluster-scoped CRUD: `/api/v1alpha1/resources/{resource}` & `/{name}`
+/// - Gate 2C.5 WP5 worker mTLS stubs (opt-in nest; OIDC routes are **not** wrapped):
+///   - `PUT  /api/v1alpha1/nodes/{name}/register`
+///   - `POST /api/v1alpha1/nodes/{name}/heartbeat`
+///   - `GET  /api/v1alpha1/nodes/{name}/workloads`
+///   - `GET  /api/v1alpha1/nodes/{name}/workloads/watch`
+///   - `PUT  /api/v1alpha1/nodes/{name}/workloads/{namespace}/{workloadName}/status`
 pub fn build_router(state: ApiState, request_timeout: Duration) -> Router {
     let request_id_header = HeaderName::from_static(REQUEST_ID_HEADER);
+    let worker = worker_routes(state.clone());
 
-    Router::new()
+    let router = Router::new()
         .route("/healthz", get(handle_healthz))
         .route("/readyz", get(handle_readyz))
         .route("/metrics", get(handle_metrics))
@@ -252,7 +285,10 @@ pub fn build_router(state: ApiState, request_timeout: Duration) -> Router {
                 .put(handle_update_cluster)
                 .delete(handle_delete_cluster),
         )
-        .route("/api/v1alpha1/watch/{resource}", get(handle_watch_cluster))
+        .route("/api/v1alpha1/watch/{resource}", get(handle_watch_cluster));
+
+    admin_credential_routes(enrollment_routes(router))
+        .merge(worker)
         .fallback(handle_not_found)
         .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
         .layer(TimeoutLayer::with_status_code(
@@ -268,7 +304,7 @@ pub fn build_router(state: ApiState, request_timeout: Duration) -> Router {
         .with_state(state)
 }
 
-fn extract_request_id(headers: &HeaderMap) -> String {
+pub(crate) fn extract_request_id(headers: &HeaderMap) -> String {
     headers
         .get(REQUEST_ID_HEADER)
         .and_then(|v| v.to_str().ok())
@@ -276,6 +312,10 @@ fn extract_request_id(headers: &HeaderMap) -> String {
         .map_or_else(|| Uuid::new_v4().to_string(), str::to_owned)
 }
 
+/// Best-effort OIDC/RBAC REST audit delivery (`ADR-020` Phase 1 tracing sink).
+///
+/// **Not durable.** Sink failures are logged and do **not** roll back the HTTP
+/// decision. Enrollment, CA, worker mTLS, and worker route audits remain fail-closed.
 fn record_rest_audit(state: &ApiState, event: &AuditEvent) {
     if let Err(err) = state.audit_sink.record(event) {
         tracing::error!(
@@ -287,7 +327,20 @@ fn record_rest_audit(state: &ApiState, event: &AuditEvent) {
     }
 }
 
-async fn enforce_authn_authz(
+fn oidc_audit_event(
+    request_id: &str,
+    principal: Principal,
+    action: Action,
+    resource: ResourceRef,
+    outcome: AuditOutcome,
+    reason: impl Into<String>,
+) -> AuditEvent {
+    AuditEvent::new(request_id, principal, action, resource, outcome)
+        .with_source_component("rest_oidc")
+        .with_reason(reason)
+}
+
+pub(crate) async fn enforce_authn_authz(
     state: &ApiState,
     headers: &HeaderMap,
     request_id: &str,
@@ -298,14 +351,14 @@ async fn enforce_authn_authz(
         state.metrics.record_authz_decision("unauthenticated");
         record_rest_audit(
             state,
-            &AuditEvent::new(
+            &oidc_audit_event(
                 request_id,
                 Principal::new("anonymous", PrincipalKind::HumanOidc),
                 action,
                 resource,
                 AuditOutcome::Denied,
-            )
-            .with_reason("authenticator not configured; failing closed"),
+                "authenticator not configured; failing closed",
+            ),
         );
         return Err(RustoraError::unauthenticated(
             "authentication is required and no authenticator is configured",
@@ -323,14 +376,14 @@ async fn enforce_authn_authz(
             state.metrics.record_authz_decision("unauthenticated");
             record_rest_audit(
                 state,
-                &AuditEvent::new(
+                &oidc_audit_event(
                     request_id,
                     Principal::new("anonymous", PrincipalKind::HumanOidc),
                     action,
                     resource,
                     AuditOutcome::Denied,
-                )
-                .with_reason(err.message()),
+                    err.message(),
+                ),
             );
             return Err(err);
         }
@@ -342,14 +395,14 @@ async fn enforce_authn_authz(
             state.metrics.record_authz_decision("unauthenticated");
             record_rest_audit(
                 state,
-                &AuditEvent::new(
+                &oidc_audit_event(
                     request_id,
                     Principal::new("unverified", PrincipalKind::HumanOidc),
                     action,
                     resource,
                     AuditOutcome::Denied,
-                )
-                .with_reason(err.message()),
+                    err.message(),
+                ),
             );
             return Err(err);
         }
@@ -366,14 +419,14 @@ async fn enforce_authn_authz(
             state.metrics.record_authz_decision("allow");
             record_rest_audit(
                 state,
-                &AuditEvent::new(
+                &oidc_audit_event(
                     request_id,
                     principal.clone(),
                     action,
                     resource,
                     AuditOutcome::Allowed,
-                )
-                .with_reason(matched_policy),
+                    matched_policy,
+                ),
             );
             Ok(principal)
         }
@@ -381,14 +434,14 @@ async fn enforce_authn_authz(
             state.metrics.record_authz_decision("deny");
             record_rest_audit(
                 state,
-                &AuditEvent::new(
+                &oidc_audit_event(
                     request_id,
                     principal,
                     action,
                     resource,
                     AuditOutcome::Denied,
-                )
-                .with_reason(reason.clone()),
+                    reason.clone(),
+                ),
             );
             Err(RustoraError::permission_denied(reason))
         }
@@ -402,7 +455,14 @@ fn require_state_store(state: &ApiState) -> Result<&Arc<dyn StateStore>> {
         .ok_or_else(|| RustoraError::unavailable("authoritative etcd state store is not connected"))
 }
 
-fn record_response_metrics(
+pub(crate) fn require_enrollment_service(state: &ApiState) -> Result<&EnrollmentService> {
+    state
+        .enrollment_service
+        .as_ref()
+        .ok_or_else(|| RustoraError::unavailable("enrollment approval service is not configured"))
+}
+
+pub(crate) fn record_response_metrics(
     state: &ApiState,
     method: &str,
     route: &str,
@@ -423,7 +483,7 @@ fn record_response_metrics(
     }
 }
 
-fn error_response(
+pub(crate) fn error_response(
     state: &ApiState,
     method: &str,
     route: &str,

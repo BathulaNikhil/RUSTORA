@@ -15,6 +15,6 @@ pub use election::{
 pub use etcd::{EtcdConfig, EtcdStateStore};
 pub use keyspace::{KEYSPACE_SCHEMA_VERSION, Keyspace, ResourceKey};
 pub use store::{
-    BoxFuture, CompareAndSwap, StateStore, StateTransaction, StateTxnCondition, StateTxnOp,
-    StoredObject, WatchEvent, WatchEventKind, WatchStream,
+    BoxFuture, CompareAndSwap, ListOptions, ListPage, StateStore, StateTransaction,
+    StateTxnCondition, StateTxnOp, StoredObject, WatchEvent, WatchEventKind, WatchStream,
 };

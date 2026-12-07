@@ -13,10 +13,13 @@ workspace = true
 [dependencies]
 rustora-core = { workspace = true }
 rustora-observability = { workspace = true }
+rustora-security = { workspace = true }
 axum = { workspace = true }
 http = { workspace = true }
 tower-http = { workspace = true }
 jiff = { workspace = true }
+rcgen = { workspace = true }
+ring = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
@@ -26,4 +29,3 @@ uuid = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 reqwest = { workspace = true }
-rustora-security = { workspace = true }

@@ -31,6 +31,10 @@ Baseline Phase 0 decisions (`ADR-001` through `ADR-012`) live in `docs/architect
 | [ADR-022](ADR-022-phase2-worker-agent-architecture-and-boundaries.md) | Phase 2 worker agent architecture & crate boundaries | Accepted (Phase 2 — Gate 2A) | `ADR-022-phase2-worker-agent-architecture-and-boundaries.md` |
 | [ADR-023](ADR-023-secure-node-enrollment-mtls-identity-and-revocation.md) | Secure node enrollment, Cluster CA, mTLS identity & credential revocation | Accepted (Phase 2 — Gate 2A) | `ADR-023-secure-node-enrollment-mtls-identity-and-revocation.md` |
 | [ADR-024](ADR-024-cri-containerd-integration-and-linux-host-telemetry.md) | CRI (`containerd`) runtime integration & Linux host telemetry | Accepted (Phase 2 — Gate 2A) | `ADR-024-cri-containerd-integration-and-linux-host-telemetry.md` |
+| [ADR-025](ADR-025-gate-2c5-worker-mtls-authn-authz-decision-lock.md) | Gate 2C.5 worker mTLS authentication & authorization decision lock | Accepted (Phase 2 — Gate 2C.5 WP0) | `ADR-025-gate-2c5-worker-mtls-authn-authz-decision-lock.md` |
+| [ADR-026](ADR-026-gate-2c6-certificate-lifecycle-decision-lock.md) | Gate 2C.6 certificate lifecycle decision lock (renew/rotate/revoke/cache) | **Proposed** (Phase 2 — Gate 2C.6 WP 2C.6.1) | `ADR-026-gate-2c6-certificate-lifecycle-decision-lock.md` |
+| [ADR-027](ADR-027-rotation-confirmation-timer-only.md) | Gate 2C.6.3 rotation confirmation: timer-only grace end (`UD-2C6-04`) | **Proposed** (Phase 2 — Gate 2C.6 WP 2C.6.3) | `ADR-027-rotation-confirmation-timer-only.md` |
+| [ADR-028](ADR-028-certificate-revocation-schema-and-authorization.md) | Gate 2C.6.4 revocation schema, RBAC, emergency, API lock | **Accepted with Conditions** (Phase 2 — WP 2C.6.4 implemented: `WP_2C_6_4_ACCEPTED_WITH_LIMITATIONS`) | `ADR-028-certificate-revocation-schema-and-authorization.md` |
 
 ## ADR Policy
 

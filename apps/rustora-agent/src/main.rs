@@ -10,7 +10,7 @@ use anyhow::Context;
 use clap::{Parser, ValueEnum};
 use rustora_adapters::provider::EnvironmentClass;
 use rustora_core::LogFormat;
-use rustora_node_agent::{AgentConfig, LocalStateStore, WorkerDaemon};
+use rustora_node_agent::{AgentConfig, CredentialManager, LocalStateStore, WorkerDaemon};
 use rustora_observability::{ObservabilityConfig, init_tracing};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -160,8 +160,11 @@ async fn main() -> anyhow::Result<()> {
         } else {
             "not_initialized"
         };
+        let journal = CredentialManager::new(&config.state_dir)
+            .recover_on_startup()
+            .context("worker credential rotation journal recovery failed")?;
         println!(
-            "RUSTORA worker agent preflight OK (node={}, os={}, arch={}, target_class={:?}, control_plane={}, diagnostics_bind={}, checkpoint={}, cri_socket={})",
+            "RUSTORA worker agent preflight OK (node={}, os={}, arch={}, target_class={:?}, control_plane={}, diagnostics_bind={}, checkpoint={}, credential_phase={:?}, rotation_generation={}, cri_socket={})",
             config.node_name,
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -169,6 +172,8 @@ async fn main() -> anyhow::Result<()> {
             config.sanitized_control_plane_url(),
             config.diagnostics_bind,
             checkpoint_state,
+            journal.phase,
+            journal.rotation_generation,
             config.cri_socket_path.display()
         );
         return Ok(());

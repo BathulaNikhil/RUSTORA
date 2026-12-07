@@ -489,6 +489,7 @@ async fn rest_sse_watch_stream_over_real_http_and_etcd() -> Result<(), Box<dyn s
         .await;
     });
 
+    ensure_crypto_provider();
     let client = reqwest::Client::new();
     let watch_resp = client
         .get(format!(
@@ -695,11 +696,13 @@ async fn tls_mtls_http_server_accepts_verified_client_and_rejects_anonymous_clie
     std::fs::write(&cli_cert_path, cli_cert.pem())?;
     std::fs::write(&cli_key_path, cli_key.serialize_pem())?;
 
+    // Phase 1 regression: unset client_cert_mode + client_ca_path => Required mTLS.
     let tls_cfg = TlsConfig {
         enabled: true,
         cert_path: Some(srv_cert_path),
         key_path: Some(srv_key_path),
         client_ca_path: Some(ca_path.clone()),
+        client_cert_mode: None,
     };
     let server_tls = build_server_tls_config(&tls_cfg)?;
 
@@ -940,6 +943,7 @@ async fn active_sse_watch_stream_shuts_down_cleanly_without_hanging()
     });
 
     // Keep an active SSE watch client open and intentionally DO NOT drop it before shutdown.
+    ensure_crypto_provider();
     let client = reqwest::Client::new();
     let watch_resp = client
         .get(format!(

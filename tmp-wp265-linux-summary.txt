@@ -1,0 +1,16 @@
+OS=PRETTY_NAME="Ubuntu 24.04.1 LTS"
+RUSTC=rustc 1.100.1 (20ddd0171 2026-11-25)
+ETCD={"etcdserver":"3.5.17","etcdcluster":"3.5.0"}
+===== BEGIN FMT =====
+===== END FMT exit=0 =====
+FMT|0
+===== BEGIN CLIPPY =====
+===== END CLIPPY exit=0 =====
+CLIPPY|0
+===== BEGIN API =====
+===== END API exit=0 =====
+API|0
+===== BEGIN WP5 =====
+===== END WP5 exit=0 =====
+WP5|0
+ALL_DONE

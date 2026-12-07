@@ -16,6 +16,7 @@ rustora-events = { workspace = true }
 rustora-observability = { workspace = true }
 rustora-security = { workspace = true }
 rustora-state = { workspace = true }
+async-trait = { workspace = true }
 axum = { workspace = true }
 futures-util = { workspace = true }
 http = { workspace = true }

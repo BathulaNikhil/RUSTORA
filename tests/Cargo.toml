@@ -25,6 +25,7 @@ rustora-api = { workspace = true }
 rustora-core = { workspace = true }
 rustora-events = { workspace = true }
 rustora-observability = { workspace = true }
+rustora-node-agent = { workspace = true }
 rustora-security = { workspace = true }
 rustora-state = { workspace = true }
 serde_json = { workspace = true }

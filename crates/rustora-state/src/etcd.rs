@@ -17,9 +17,23 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::keyspace::{Keyspace, ResourceKey};
 use crate::store::{
-    BoxFuture, CompareAndSwap, StateStore, StateTransaction, StateTxnCondition, StateTxnOp,
-    StoredObject, WatchEvent, WatchEventKind, WatchStream,
+    BoxFuture, CompareAndSwap, ListOptions, ListPage, StateStore, StateTransaction,
+    StateTxnCondition, StateTxnOp, StoredObject, WatchEvent, WatchEventKind, WatchStream,
 };
+
+/// Computes the etcd range end for a prefix (byte-wise successor), matching `WithPrefix`.
+fn prefix_range_end(prefix: &[u8]) -> Vec<u8> {
+    let mut end = prefix.to_vec();
+    for i in (0..end.len()).rev() {
+        if end[i] < 0xff {
+            end[i] += 1;
+            end.truncate(i + 1);
+            return end;
+        }
+    }
+    // All 0xff bytes — empty end means open range to infinity (rare for our ASCII prefixes).
+    Vec::new()
+}
 
 /// Connection, timeout, retry, and TLS configuration for authoritative `etcd` v3 clusters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -352,17 +366,56 @@ impl StateStore for EtcdStateStore {
         limit: usize,
     ) -> BoxFuture<'a, Result<(Vec<StoredObject>, ResourceVersion)>> {
         Box::pin(async move {
+            let page = self
+                .list_page(
+                    prefix,
+                    ListOptions {
+                        limit,
+                        revision: None,
+                        continue_after_key: None,
+                    },
+                )
+                .await?;
+            Ok((page.objects, page.revision))
+        })
+    }
+
+    fn list_page<'a>(
+        &'a self,
+        prefix: &'a str,
+        options: ListOptions,
+    ) -> BoxFuture<'a, Result<ListPage>> {
+        Box::pin(async move {
             let prefix_bytes = prefix.as_bytes().to_vec();
-            let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+            let limit_i64 = i64::try_from(options.limit).unwrap_or(i64::MAX);
+            let pinned_rev = options
+                .revision
+                .filter(|rv| rv.as_u64() > 0)
+                .map(|rv| i64::try_from(rv.as_u64()).unwrap_or(i64::MAX));
+            let continue_key = options.continue_after_key.clone();
+            let range_end = prefix_range_end(&prefix_bytes);
+
             let resp = self
-                .with_retry("list", |mut c| {
+                .with_retry("list_page", |mut c| {
                     let p = prefix_bytes.clone();
+                    let cont = continue_key.clone();
+                    let end = range_end.clone();
                     async move {
-                        let mut opts = GetOptions::new().with_prefix();
+                        let mut opts = GetOptions::new();
                         if limit_i64 > 0 {
                             opts = opts.with_limit(limit_i64);
                         }
-                        c.get(p, Some(opts)).await
+                        if let Some(rev) = pinned_rev {
+                            opts = opts.with_revision(rev);
+                        }
+                        let (key, opts) = if let Some(after) = cont {
+                            let mut start = after.into_bytes();
+                            start.push(0);
+                            (start, opts.with_from_key().with_range(end))
+                        } else {
+                            (p, opts.with_prefix())
+                        };
+                        c.get(key, Some(opts)).await
                     }
                 })
                 .await?;
@@ -371,7 +424,11 @@ impl StateStore for EtcdStateStore {
                 .header()
                 .map_or(ResourceVersion::UNSET, |h| header_revision(h.revision()));
             let objects = resp.kvs().iter().map(kv_to_stored_object).collect();
-            Ok((objects, rev))
+            Ok(ListPage {
+                objects,
+                revision: rev,
+                more: resp.more(),
+            })
         })
     }
 

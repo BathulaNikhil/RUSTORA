@@ -9,12 +9,16 @@
 //! - [`daemon`]: Orchestrated worker daemon startup, supervision, and graceful shutdown.
 
 pub mod config;
+pub mod credentials;
 pub mod daemon;
 pub mod diagnostics;
 pub mod executor;
 pub mod state;
 
 pub use config::{AgentConfig, ResourceReservationConfig};
+pub use credentials::{
+    CredentialManager, LiveCredentialStatus, RotationJournal, RotationPhase, StagedCredentialMeta,
+};
 pub use daemon::{WorkerDaemon, WorkerDaemonHandle};
 pub use executor::BoundedTaskExecutor;
-pub use state::{AgentCheckpoint, LocalStateStore};
+pub use state::{AgentCheckpoint, LocalStateStore, atomic_write_private_bytes};
