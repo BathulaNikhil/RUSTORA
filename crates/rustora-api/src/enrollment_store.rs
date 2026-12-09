@@ -255,7 +255,8 @@ impl EnrollmentService {
             resource: base_resource.clone(),
             outcome: AuditOutcome::Allowed,
             reason: "bootstrap token creation requested".to_owned(),
-        })?;
+        })
+        .await?;
 
         let ttl_secs = match req.validate(&self.policy) {
             Ok(ttl) => ttl,
@@ -271,7 +272,8 @@ impl EnrollmentService {
                         "bootstrap token policy validation failed: {}",
                         err.message()
                     ),
-                })?;
+                })
+                .await?;
                 return Err(err);
             }
         };
@@ -309,7 +311,8 @@ impl EnrollmentService {
                     resource: token_resource,
                     outcome: AuditOutcome::Failed,
                     reason: format!("failed to persist bootstrap token: {}", err.message()),
-                })?;
+                })
+                .await?;
                 return Err(err);
             }
         };
@@ -327,7 +330,7 @@ impl EnrollmentService {
                 req.auto_approve,
                 req.allowed_node_name.as_deref().unwrap_or("*")
             ),
-        });
+        }).await;
         if let Err(audit_err) = audit_res {
             let _ = self.store.delete(&token_key, rv).await;
             return Err(audit_err);
@@ -364,7 +367,8 @@ impl EnrollmentService {
             resource: token_resource.clone(),
             outcome: AuditOutcome::Allowed,
             reason: format!("bootstrap token revocation requested for token_id={token_id}"),
-        })?;
+        })
+        .await?;
 
         let (mut record, rv) = self
             .load_token_for_revocation(request_id, &actor, &token_key, &token_resource, token_id)
@@ -389,7 +393,8 @@ impl EnrollmentService {
                 resource: token_resource,
                 outcome: AuditOutcome::Failed,
                 reason: format!("bootstrap token revocation failed: {}", err.message()),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -403,7 +408,8 @@ impl EnrollmentService {
             reason: format!(
                 "revoked bootstrap token token_id={token_id} reason={sanitized_reason}"
             ),
-        })?;
+        })
+        .await?;
         Ok(record)
     }
 
@@ -431,7 +437,8 @@ impl EnrollmentService {
             resource: base_resource.clone(),
             outcome: AuditOutcome::Allowed,
             reason: "worker enrollment submission received".to_owned(),
-        })?;
+        })
+        .await?;
 
         let (token_key, token_rv, token_record, identity, spki_sha256) = self
             .validate_enrollment_submission(request_id, &worker_actor, &base_resource, req)
@@ -480,7 +487,8 @@ impl EnrollmentService {
                         "re-enrollment identity continuity rejected: {}",
                         err.message()
                     ),
-                })?;
+                })
+                .await?;
                 return Err(err);
             }
         };
@@ -530,7 +538,8 @@ impl EnrollmentService {
                         token_record.token_id,
                         err.message()
                     ),
-                })?;
+                })
+                .await?;
                 return Err(err);
             }
         };
@@ -579,7 +588,7 @@ impl EnrollmentService {
                 enrollment.auto_approve_effective,
                 enrollment.issued_serial_hex.as_deref().unwrap_or("none"),
             ),
-        });
+        }).await;
         if let Err(audit_err) = complete_audit {
             // Fail closed:
             // - Pending (no cert): roll back token + delete enrollment.
@@ -770,7 +779,8 @@ impl EnrollmentService {
             resource: resource.clone(),
             outcome: AuditOutcome::Allowed,
             reason: "admin enrollment list requested".to_owned(),
-        })?;
+        })
+        .await?;
         let records = self.list_enrollment_records(limit).await?;
         self.emit_audit(AuditInput {
             request_id,
@@ -780,7 +790,8 @@ impl EnrollmentService {
             resource,
             outcome: AuditOutcome::Allowed,
             reason: format!("listed {} enrollment records", records.len()),
-        })?;
+        })
+        .await?;
         Ok(records)
     }
 
@@ -801,7 +812,8 @@ impl EnrollmentService {
             resource: resource.clone(),
             outcome: AuditOutcome::Allowed,
             reason: format!("admin enrollment inspection requested for {enrollment_id}"),
-        })?;
+        })
+        .await?;
         let Some(record) = self.get_enrollment_record(enrollment_id).await? else {
             let err = RustoraError::not_found(format!("enrollment '{enrollment_id}' not found"));
             self.emit_audit(AuditInput {
@@ -812,7 +824,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: err.message().to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         };
         self.emit_audit(AuditInput {
@@ -826,7 +839,8 @@ impl EnrollmentService {
                 "inspected enrollment_id={enrollment_id} state={:?} node_name={}",
                 record.state, record.node_name
             ),
-        })?;
+        })
+        .await?;
         Ok(record)
     }
 
@@ -834,6 +848,7 @@ impl EnrollmentService {
     ///
     /// Certificate material is returned ONLY for fully audited `Issued` enrollments.
     /// `IssuedPendingAudit` enrollments expose state without certificate PEMs until recovery.
+    #[allow(clippy::too_many_lines)]
     pub async fn get_enrollment_with_poll_token(
         &self,
         request_id: &str,
@@ -852,7 +867,8 @@ impl EnrollmentService {
             resource: resource.clone(),
             outcome: AuditOutcome::Allowed,
             reason: "worker enrollment poll requested".to_owned(),
-        })?;
+        })
+        .await?;
 
         let parsed = match parse_poll_token(raw_poll_token.expose_secret()) {
             Ok(parsed) => parsed,
@@ -863,7 +879,8 @@ impl EnrollmentService {
                     Action::Get,
                     &resource,
                     "malformed poll token rejected",
-                )?;
+                )
+                .await?;
                 return Err(err);
             }
         };
@@ -874,7 +891,8 @@ impl EnrollmentService {
                 Action::Get,
                 &resource,
                 "poll token enrollment_id mismatch",
-            )?;
+            )
+            .await?;
             return Err(RustoraError::unauthenticated(
                 "invalid poll token credentials",
             ));
@@ -892,7 +910,8 @@ impl EnrollmentService {
                 Action::Get,
                 &resource,
                 "enrollment lookup failed for poll token",
-            )?;
+            )
+            .await?;
             return Err(RustoraError::unauthenticated(
                 "invalid poll token credentials",
             ));
@@ -908,7 +927,8 @@ impl EnrollmentService {
                 Action::Get,
                 &resource,
                 "poll token digest mismatch",
-            )?;
+            )
+            .await?;
             return Err(RustoraError::unauthenticated(
                 "invalid poll token credentials",
             ));
@@ -922,7 +942,8 @@ impl EnrollmentService {
                 Action::Get,
                 &resource,
                 "poll token rejected because enrollment was rejected",
-            )?;
+            )
+            .await?;
             return Err(RustoraError::permission_denied(
                 "enrollment was rejected; poll token is no longer valid",
             ));
@@ -941,7 +962,8 @@ impl EnrollmentService {
                 view.state,
                 view.issued_cert_chain_pem.is_some()
             ),
-        })?;
+        })
+        .await?;
         Ok(view)
     }
 
@@ -966,7 +988,8 @@ impl EnrollmentService {
             resource: resource.clone(),
             outcome: AuditOutcome::Allowed,
             reason: format!("enrollment approval requested for {enrollment_id}"),
-        })?;
+        })
+        .await?;
 
         let prepared = match self
             .prepare_manual_approval(request_id, &actor, enrollment_id)
@@ -982,7 +1005,8 @@ impl EnrollmentService {
                     resource,
                     outcome: AuditOutcome::Denied,
                     reason: err.message().to_owned(),
-                })?;
+                })
+                .await?;
                 return Err(err);
             }
         };
@@ -1034,19 +1058,21 @@ impl EnrollmentService {
     ) -> Result<EnrollmentRecord> {
         match approve_res {
             Ok((enrollment, commit_rv)) => {
-                let audit_res = self.emit_audit(AuditInput {
-                    request_id,
-                    stage: AuditStage::ResponseComplete,
-                    principal: actor,
-                    action: Action::Approve,
-                    resource,
-                    outcome: AuditOutcome::Allowed,
-                    reason: format!(
-                        "approved enrollment_id={enrollment_id} node_name={} serial={}",
-                        enrollment.node_name,
-                        enrollment.issued_serial_hex.as_deref().unwrap_or("none")
-                    ),
-                });
+                let audit_res = self
+                    .emit_audit(AuditInput {
+                        request_id,
+                        stage: AuditStage::ResponseComplete,
+                        principal: actor,
+                        action: Action::Approve,
+                        resource,
+                        outcome: AuditOutcome::Allowed,
+                        reason: format!(
+                            "approved enrollment_id={enrollment_id} node_name={} serial={}",
+                            enrollment.node_name,
+                            enrollment.issued_serial_hex.as_deref().unwrap_or("none")
+                        ),
+                    })
+                    .await;
                 if let Err(audit_err) = audit_res {
                     let _ = self.mark_issued_pending_audit(&enrollment, commit_rv).await;
                     return Err(audit_err);
@@ -1072,7 +1098,8 @@ impl EnrollmentService {
                         "enrollment_id={enrollment_id} approval failed: {}",
                         err.message()
                     ),
-                })?;
+                })
+                .await?;
                 Err(err)
             }
         }
@@ -1097,7 +1124,8 @@ impl EnrollmentService {
             resource: resource.clone(),
             outcome: AuditOutcome::Allowed,
             reason: format!("enrollment rejection requested for {enrollment_id}"),
-        })?;
+        })
+        .await?;
 
         let (mut record, rv) = self
             .load_enrollment_for_transition(request_id, &actor, Action::Reject, enrollment_id)
@@ -1111,7 +1139,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: err.message().to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -1142,7 +1171,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Failed,
                 reason: format!("reject CAS failed: {}", err.message()),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -1157,7 +1187,8 @@ impl EnrollmentService {
                 "rejected enrollment_id={enrollment_id} node_name={} reason={reason}",
                 record.node_name
             ),
-        })?;
+        })
+        .await?;
         Ok(record)
     }
 
@@ -1182,7 +1213,8 @@ impl EnrollmentService {
             resource: resource.clone(),
             outcome: AuditOutcome::Allowed,
             reason: format!("issuance audit recovery requested for {enrollment_id}"),
-        })?;
+        })
+        .await?;
 
         let (record, rv) = self
             .load_enrollment_for_transition(request_id, &actor, Action::Update, enrollment_id)
@@ -1196,7 +1228,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: err.message().to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -1216,7 +1249,7 @@ impl EnrollmentService {
                 "recovered issuance audit enrollment_id={enrollment_id} node_name={} serial={serial} recovery_reason={reason}",
                 record.node_name
             ),
-        })?;
+        }).await?;
 
         let mut recovered = record.clone();
         recovered.state = EnrollmentState::Issued;
@@ -1249,7 +1282,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Failed,
                 reason: format!("issuance audit recovery CAS failed: {}", err.message()),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -1263,7 +1297,8 @@ impl EnrollmentService {
             reason: format!(
                 "issuance audit recovered enrollment_id={enrollment_id} serial={serial}"
             ),
-        })?;
+        })
+        .await?;
         Ok(recovered)
     }
 
@@ -1271,6 +1306,7 @@ impl EnrollmentService {
     ///
     /// Authenticated session identity is authoritative. Also performs timer-only grace
     /// supersession when due (`ADR-026` OVERLAP-01 / ADR-027).
+    #[allow(clippy::too_many_lines)]
     pub async fn deliver_current_credentials(
         &self,
         request_id: &str,
@@ -1292,7 +1328,8 @@ impl EnrollmentService {
                 "credential delivery requested enrollment_id={enrollment_id} presenting_serial={}",
                 session.serial_hex()
             ),
-        })?;
+        })
+        .await?;
 
         let _ = self
             .complete_rotation_grace_if_due(request_id, enrollment_id)
@@ -1308,7 +1345,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: "credential delivery denied: enrollment missing".to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         };
 
@@ -1324,7 +1362,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: "credential delivery denied: identity mismatch".to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -1341,7 +1380,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: "credential delivery denied: serial not eligible".to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -1360,7 +1400,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: "credential delivery denied: material withheld".to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -1376,7 +1417,7 @@ impl EnrollmentService {
                 record.issued_serial_hex.as_deref().unwrap_or("none"),
                 record.rotation_generation
             ),
-        })?;
+        }).await?;
         Ok(record)
     }
 
@@ -1423,7 +1464,7 @@ impl EnrollmentService {
                 "rotation grace deadline reached enrollment_id={enrollment_id} previous_serial={previous_serial} generation={}",
                 record.rotation_generation
             ),
-        })?;
+        }).await?;
 
         let rev_key = self.revocation_key(&previous_serial)?;
         let rev_record = RevocationRecord::rotation_grace_superseded(
@@ -1469,7 +1510,7 @@ impl EnrollmentService {
                     reason: format!(
                         "previous certificate superseded serial={previous_serial} enrollment_id={enrollment_id}"
                     ),
-                })?;
+                }).await?;
                 Ok(record)
             }
             Err(err)
@@ -1520,7 +1561,8 @@ impl EnrollmentService {
                     reason: format!(
                         "previous certificate supersession idempotent serial={previous_serial}"
                     ),
-                })?;
+                })
+                .await?;
                 let final_record = self
                     .get_enrollment_record(enrollment_id)
                     .await?
@@ -1536,7 +1578,8 @@ impl EnrollmentService {
                     resource,
                     outcome: AuditOutcome::Failed,
                     reason: format!("rotation grace supersession failed: {}", err.message()),
-                })?;
+                })
+                .await?;
                 Err(err)
             }
         }
@@ -1594,7 +1637,7 @@ impl EnrollmentService {
             reason: format!(
                 "credential revocation requested node={node_name} serial={serial_hex} reason={reason_code:?} source={source:?} operation_id={operation_id}"
             ),
-        })?;
+        }).await?;
 
         // Idempotency index: same operationId with a different serial ⇒ conflict.
         let op_key = self.revoke_operation_key(operation_id)?;
@@ -1616,7 +1659,8 @@ impl EnrollmentService {
                         "idempotency conflict operation_id={operation_id} existing_serial={}",
                         bound.serial_hex
                     ),
-                })?;
+                })
+                .await?;
                 return Err(err);
             }
         }
@@ -1633,7 +1677,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: err.message().to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         };
         if issued.node_name != node_name {
@@ -1651,7 +1696,8 @@ impl EnrollmentService {
                     "serial/node mismatch serial={serial_hex} path={node_name} issued_node={}",
                     issued.node_name
                 ),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -1676,7 +1722,7 @@ impl EnrollmentService {
                 reason: format!(
                     "duplicate idempotent revocation serial={serial_hex} operation_id={operation_id}"
                 ),
-            })?;
+            }).await?;
             return Ok(result);
         }
 
@@ -1852,7 +1898,7 @@ impl EnrollmentService {
                         "credential revocation committed serials={} operation_id={operation_id}{emergency_note}",
                         revoked_serials.join(",")
                     ),
-                })?;
+                }).await?;
                 Ok(NodeCredentialRevokeResult {
                     node_name: node_name.to_owned(),
                     revoked_serials,
@@ -1883,7 +1929,7 @@ impl EnrollmentService {
                         reason: format!(
                             "revocation commit conflict resolved as already-revoked serial={serial_hex} operation_id={operation_id}"
                         ),
-                    })?;
+                    }).await?;
                     return Ok(result);
                 }
                 self.emit_audit(AuditInput {
@@ -1894,7 +1940,8 @@ impl EnrollmentService {
                     resource,
                     outcome: AuditOutcome::Failed,
                     reason: format!("revocation commit conflict: {}", err.message()),
-                })?;
+                })
+                .await?;
                 Err(RustoraError::conflict(
                     "concurrent credential revocation conflict; retry with the same Idempotency-Key",
                 ))
@@ -1909,7 +1956,8 @@ impl EnrollmentService {
                     resource,
                     outcome: AuditOutcome::Failed,
                     reason: format!("revocation persistence failed: {}", mapped.message()),
-                })?;
+                })
+                .await?;
                 Err(mapped)
             }
         }
@@ -1958,7 +2006,7 @@ impl EnrollmentService {
                 session.node_uid(),
                 session.serial_hex()
             ),
-        })?;
+        }).await?;
 
         if csr_pem.len() > MAX_NODE_CSR_PEM_BYTES || csr_pem.is_empty() {
             let err = RustoraError::invalid_argument("CSR PEM payload size is out of bounds");
@@ -1970,7 +2018,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: "renewal validation rejected: csr_pem size".to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -1986,7 +2035,8 @@ impl EnrollmentService {
                     resource,
                     outcome: AuditOutcome::Denied,
                     reason: format!("renewal validation rejected: {}", err.message()),
-                })?;
+                })
+                .await?;
                 return Err(err);
             }
         };
@@ -2005,25 +2055,31 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: "renewal validation rejected: private key reuse".to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
         let enrollment_key = self.enrollment_key(enrollment_id)?;
-        let Some(stored) = self.store.get(&enrollment_key).await.map_err(|err| {
-            let mapped = map_renew_infra_error(&err);
-            let _ = self.emit_audit(AuditInput {
-                request_id,
-                stage: AuditStage::ResponseComplete,
-                principal: actor.clone(),
-                action: Action::Update,
-                resource: resource.clone(),
-                outcome: AuditOutcome::Failed,
-                reason: format!("renewal enrollment load failed: {}", mapped.message()),
-            });
-            mapped
-        })?
-        else {
+        let stored = match self.store.get(&enrollment_key).await {
+            Ok(v) => v,
+            Err(err) => {
+                let mapped = map_renew_infra_error(&err);
+                let _ = self
+                    .emit_audit(AuditInput {
+                        request_id,
+                        stage: AuditStage::ResponseComplete,
+                        principal: actor.clone(),
+                        action: Action::Update,
+                        resource: resource.clone(),
+                        outcome: AuditOutcome::Failed,
+                        reason: format!("renewal enrollment load failed: {}", mapped.message()),
+                    })
+                    .await;
+                return Err(mapped);
+            }
+        };
+        let Some(stored) = stored else {
             let err = RustoraError::unauthenticated(
                 "enrollment record missing for authenticated session",
             );
@@ -2035,7 +2091,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: "renewal denied: enrollment missing".to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         };
 
@@ -2055,7 +2112,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: "renewal authorization denied: enrollment identity mismatch".to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -2072,7 +2130,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: "renewal denied: presenting certificate expired".to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -2085,7 +2144,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: format!("renewal denied: {}", err.message()),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
 
@@ -2105,7 +2165,8 @@ impl EnrollmentService {
                     "renewal idempotent hit enrollment_id={enrollment_id} serial={}",
                     record.issued_serial_hex.as_deref().unwrap_or("none")
                 ),
-            })?;
+            })
+            .await?;
             return Ok(record);
         }
 
@@ -2128,7 +2189,8 @@ impl EnrollmentService {
                 reason: format!(
                     "renewal idempotent hit via issued certificate SPKI serial={active_serial}"
                 ),
-            })?;
+            })
+            .await?;
             return Ok(record);
         }
 
@@ -2164,7 +2226,7 @@ impl EnrollmentService {
                 renewed.issued_serial_hex.as_deref().unwrap_or("none"),
                 renewed.rotation_generation
             ),
-        });
+        }).await;
         if let Err(audit_err) = complete_audit {
             // Fail closed without returning material: mark IssuedPendingAudit so the new
             // serial is not worker-visible until recover_issuance_audit. Previous serial
@@ -2181,7 +2243,7 @@ impl EnrollmentService {
                     "renewal audit failure after persistence; enrollment moved to IssuedPendingAudit: {}",
                     audit_err.message()
                 ),
-            });
+            }).await;
             return Err(RustoraError::internal(
                 "renewal committed but required audit record failed; certificate material withheld",
             ));
@@ -2241,7 +2303,8 @@ impl EnrollmentService {
                 resource: token_resource.clone(),
                 outcome: AuditOutcome::Denied,
                 reason: err.message().to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         };
 
@@ -2262,7 +2325,8 @@ impl EnrollmentService {
                 resource: token_resource.clone(),
                 outcome: AuditOutcome::Denied,
                 reason: err.message().to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         }
         Ok((record, stored.resource_version))
@@ -2292,7 +2356,8 @@ impl EnrollmentService {
                         "bootstrap token lookup failed for token_id={}",
                         parsed.token_id
                     ),
-                )?;
+                )
+                .await?;
                 return Err(RustoraError::unauthenticated(
                     "invalid bootstrap token credentials",
                 ));
@@ -2306,7 +2371,8 @@ impl EnrollmentService {
                     resource: resource.clone(),
                     outcome: AuditOutcome::Failed,
                     reason: format!("etcd read failed during token lookup: {}", err.message()),
-                })?;
+                })
+                .await?;
                 return Err(err);
             }
         };
@@ -2328,7 +2394,8 @@ impl EnrollmentService {
                     "token_id={} rejected: invalid bootstrap token credentials",
                     token_record.token_id
                 ),
-            )?;
+            )
+            .await?;
             return Err(RustoraError::unauthenticated(
                 "invalid bootstrap token credentials",
             ));
@@ -2359,7 +2426,8 @@ impl EnrollmentService {
                         actor,
                         resource,
                         "malformed bootstrap token rejected",
-                    )?;
+                    )
+                    .await?;
                     return Err(err);
                 }
             };
@@ -2376,7 +2444,8 @@ impl EnrollmentService {
                     actor,
                     resource,
                     &format!("invalid node identity: {}", err.message()),
-                )?;
+                )
+                .await?;
                 return Err(err);
             }
         };
@@ -2394,7 +2463,8 @@ impl EnrollmentService {
                     token_record.token_id,
                     err.message()
                 ),
-            )?;
+            )
+            .await?;
             return Err(err);
         }
 
@@ -2410,7 +2480,8 @@ impl EnrollmentService {
                         token_record.token_id,
                         err.message()
                     ),
-                )?;
+                )
+                .await?;
                 return Err(err);
             }
         };
@@ -2609,7 +2680,8 @@ impl EnrollmentService {
                 resource,
                 outcome: AuditOutcome::Denied,
                 reason: err.message().to_owned(),
-            })?;
+            })
+            .await?;
             return Err(err);
         };
         let record: EnrollmentRecord = deserialize_json(&stored.payload, "enrollment record")?;
@@ -2708,7 +2780,7 @@ impl EnrollmentService {
         ))
     }
 
-    fn audit_denied(
+    async fn audit_denied(
         &self,
         request_id: &str,
         actor: &Principal,
@@ -2716,9 +2788,10 @@ impl EnrollmentService {
         reason: &str,
     ) -> Result<()> {
         self.audit_denied_action(request_id, actor, Action::Create, resource, reason)
+            .await
     }
 
-    fn audit_denied_action(
+    async fn audit_denied_action(
         &self,
         request_id: &str,
         actor: &Principal,
@@ -2735,6 +2808,7 @@ impl EnrollmentService {
             outcome: AuditOutcome::Denied,
             reason: reason.to_owned(),
         })
+        .await
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2767,15 +2841,17 @@ impl EnrollmentService {
             {
                 Ok(issued) => issued,
                 Err(err) => {
-                    let _ = self.emit_audit(AuditInput {
-                        request_id: ctx.request_id,
-                        stage: AuditStage::ResponseComplete,
-                        principal: ctx.actor.clone(),
-                        action: Action::Update,
-                        resource: ctx.resource.clone(),
-                        outcome: AuditOutcome::Failed,
-                        reason: format!("renewal CA issuance failed: {}", err.message()),
-                    });
+                    let _ = self
+                        .emit_audit(AuditInput {
+                            request_id: ctx.request_id,
+                            stage: AuditStage::ResponseComplete,
+                            principal: ctx.actor.clone(),
+                            action: Action::Update,
+                            resource: ctx.resource.clone(),
+                            outcome: AuditOutcome::Failed,
+                            reason: format!("renewal CA issuance failed: {}", err.message()),
+                        })
+                        .await;
                     return Err(err);
                 }
             };
@@ -2869,7 +2945,7 @@ impl EnrollmentService {
                                 "renewal conflict: concurrent enrollment modification rotation_generation={}",
                                 latest_record.rotation_generation
                             ),
-                        });
+                        }).await;
                         return Err(RustoraError::conflict(
                             "concurrent certificate renewal conflict; retry with current credentials",
                         ));
@@ -2899,33 +2975,38 @@ impl EnrollmentService {
                                 "renewal persistence uncertain after etcd {:?}: enrollment not updated; not retrying issuance blindly",
                                 err.code()
                             ),
-                        });
+                        }).await;
                         return Err(RustoraError::unavailable(
                             "renewal persistence outcome uncertain; re-read cluster state before retry",
                         ));
                     }
-                    let _ = self.emit_audit(AuditInput {
-                        request_id: ctx.request_id,
-                        stage: AuditStage::ResponseComplete,
-                        principal: ctx.actor.clone(),
-                        action: Action::Update,
-                        resource: ctx.resource.clone(),
-                        outcome: AuditOutcome::Failed,
-                        reason: "renewal persistence failed: etcd unavailable during recovery read"
-                            .to_owned(),
-                    });
+                    let _ = self
+                        .emit_audit(AuditInput {
+                            request_id: ctx.request_id,
+                            stage: AuditStage::ResponseComplete,
+                            principal: ctx.actor.clone(),
+                            action: Action::Update,
+                            resource: ctx.resource.clone(),
+                            outcome: AuditOutcome::Failed,
+                            reason:
+                                "renewal persistence failed: etcd unavailable during recovery read"
+                                    .to_owned(),
+                        })
+                        .await;
                     return Err(map_renew_infra_error(&err));
                 }
                 Err(err) => {
-                    let _ = self.emit_audit(AuditInput {
-                        request_id: ctx.request_id,
-                        stage: AuditStage::ResponseComplete,
-                        principal: ctx.actor.clone(),
-                        action: Action::Update,
-                        resource: ctx.resource.clone(),
-                        outcome: AuditOutcome::Failed,
-                        reason: format!("renewal persistence failed: {}", err.message()),
-                    });
+                    let _ = self
+                        .emit_audit(AuditInput {
+                            request_id: ctx.request_id,
+                            stage: AuditStage::ResponseComplete,
+                            principal: ctx.actor.clone(),
+                            action: Action::Update,
+                            resource: ctx.resource.clone(),
+                            outcome: AuditOutcome::Failed,
+                            reason: format!("renewal persistence failed: {}", err.message()),
+                        })
+                        .await;
                     return Err(err);
                 }
             }
@@ -2934,19 +3015,21 @@ impl EnrollmentService {
         let err = RustoraError::conflict(
             "exhausted retries resolving certificate serial uniqueness collision during renewal",
         );
-        let _ = self.emit_audit(AuditInput {
-            request_id: ctx.request_id,
-            stage: AuditStage::ResponseComplete,
-            principal: ctx.actor.clone(),
-            action: Action::Update,
-            resource: ctx.resource.clone(),
-            outcome: AuditOutcome::Failed,
-            reason: err.message().to_owned(),
-        });
+        let _ = self
+            .emit_audit(AuditInput {
+                request_id: ctx.request_id,
+                stage: AuditStage::ResponseComplete,
+                principal: ctx.actor.clone(),
+                action: Action::Update,
+                resource: ctx.resource.clone(),
+                outcome: AuditOutcome::Failed,
+                reason: err.message().to_owned(),
+            })
+            .await;
         Err(err)
     }
 
-    fn emit_audit(&self, input: AuditInput<'_>) -> Result<()> {
+    async fn emit_audit(&self, input: AuditInput<'_>) -> Result<()> {
         let event = AuditEvent::new(
             input.request_id,
             input.principal,
@@ -2957,7 +3040,7 @@ impl EnrollmentService {
         .with_stage(input.stage)
         .with_source_component("enrollment_store")
         .with_reason(input.reason);
-        self.audit_sink.record(&event)
+        self.audit_sink.record(&event).await
     }
 }
 
@@ -3513,8 +3596,9 @@ mod tests {
         }
     }
 
+    #[async_trait]
     impl AuditSink for TestAuditSink {
-        fn record(&self, event: &AuditEvent) -> Result<()> {
+        async fn record(&self, event: &AuditEvent) -> Result<()> {
             if let Ok(g) = self.fail.lock()
                 && *g
             {

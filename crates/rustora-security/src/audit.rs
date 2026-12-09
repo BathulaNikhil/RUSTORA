@@ -1,14 +1,12 @@
-//! Structured audit event schema and production audit sinks (`ADR-016`, `ADR-020`).
+//! Structured audit event schema and production audit sinks (`ADR-016`, `ADR-020`, `ADR-029`).
 //!
-//! ## Durability (Gate 2C.5 WP6)
+//! ## Durability (WP 2C.6.9-A / ADR-029)
 //!
-//! Production wiring uses [`TracingAuditSink`], which emits structured fields to the
-//! `rustora_audit` tracing target. That is **event emitted / accepted by the tracing
-//! pipeline**, not durable commit, restart recovery, or integrity verification.
-//!
-//! [`CompositeAuditSink`] exists for future fan-out to approved durable backends
-//! (`ADR-020`). No etcd or PostgreSQL audit log adapter is approved or implemented.
-//! [`EventEngine`] is a separate domain-event bus and is **not** an audit store.
+//! [`TracingAuditSink`] emits structured fields to the `rustora_audit` tracing target
+//! (observability only). Authoritative durable persistence is PostgreSQL via
+//! `rustora_api::PgAuditSink`, typically composed with tracing through
+//! [`CompositeAuditSink`]. etcd is **not** an audit store. [`EventEngine`] is a
+//! separate domain-event bus and is **not** an audit store.
 //!
 //! ## Failure classes
 //!
@@ -19,6 +17,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use jiff::Timestamp;
 use rustora_core::{Result, RustoraError};
 use serde::{Deserialize, Serialize};
@@ -173,9 +172,10 @@ impl AuditEvent {
     }
 }
 
-/// Sink interface for audit delivery (tracing today; durable backends require a future ADR).
+/// Sink interface for audit delivery (`ADR-029`: durable backends await commit).
+#[async_trait]
 pub trait AuditSink: Send + Sync + std::fmt::Debug {
-    fn record(&self, event: &AuditEvent) -> Result<()>;
+    async fn record(&self, event: &AuditEvent) -> Result<()>;
 }
 
 /// Structured audit sink emitting machine-parseable audit records through `tracing`
@@ -186,8 +186,9 @@ pub trait AuditSink: Send + Sync + std::fmt::Debug {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TracingAuditSink;
 
+#[async_trait]
 impl AuditSink for TracingAuditSink {
-    fn record(&self, event: &AuditEvent) -> Result<()> {
+    async fn record(&self, event: &AuditEvent) -> Result<()> {
         let event = event.clone().prepare_for_record()?;
         tracing::info!(
             target: "rustora_audit",
@@ -225,11 +226,12 @@ impl CompositeAuditSink {
     }
 }
 
+#[async_trait]
 impl AuditSink for CompositeAuditSink {
-    fn record(&self, event: &AuditEvent) -> Result<()> {
+    async fn record(&self, event: &AuditEvent) -> Result<()> {
         let prepared = event.clone().prepare_for_record()?;
         for sink in &self.sinks {
-            sink.record(&prepared)?;
+            sink.record(&prepared).await?;
         }
         Ok(())
     }
@@ -412,8 +414,8 @@ mod tests {
         .with_source_component("unit_test")
     }
 
-    #[test]
-    fn audit_event_serializes_schema_and_records_via_tracing_sink()
+    #[tokio::test]
+    async fn audit_event_serializes_schema_and_records_via_tracing_sink()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         let event = sample_event();
         assert_eq!(event.schema_version, AUDIT_EVENT_SCHEMA_VERSION);
@@ -425,7 +427,7 @@ mod tests {
         assert!(encoded.contains("\"schemaVersion\":1"));
         assert!(encoded.contains("\"sourceComponent\":\"unit_test\""));
 
-        TracingAuditSink.record(&event)?;
+        TracingAuditSink.record(&event).await?;
         Ok(())
     }
 
@@ -503,19 +505,21 @@ mod tests {
         assert_eq!(cleaned.chars().count(), MAX_AUDIT_REASON_LEN);
     }
 
-    #[test]
-    fn composite_sink_fail_closed_on_child_error() {
+    #[tokio::test]
+    async fn composite_sink_fail_closed_on_child_error() {
         #[derive(Debug)]
         struct OkSink;
+        #[async_trait]
         impl AuditSink for OkSink {
-            fn record(&self, _: &AuditEvent) -> Result<()> {
+            async fn record(&self, _: &AuditEvent) -> Result<()> {
                 Ok(())
             }
         }
         #[derive(Debug)]
         struct ErrSink;
+        #[async_trait]
         impl AuditSink for ErrSink {
-            fn record(&self, _: &AuditEvent) -> Result<()> {
+            async fn record(&self, _: &AuditEvent) -> Result<()> {
                 Err(RustoraError::unavailable("audit backend down"))
             }
         }
@@ -524,7 +528,7 @@ mod tests {
             Arc::new(OkSink) as Arc<dyn AuditSink>,
             Arc::new(ErrSink) as Arc<dyn AuditSink>,
         ]);
-        let recorded = sink.record(&sample_event());
+        let recorded = sink.record(&sample_event()).await;
         assert!(
             recorded
                 .as_ref()

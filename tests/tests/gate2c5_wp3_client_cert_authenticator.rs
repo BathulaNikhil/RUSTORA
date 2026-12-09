@@ -1,4 +1,4 @@
-//! Gate 2C.5 WP3 — ClientCertAuthenticator with real etcd + real rustls peer certificates.
+//! Gate 2C.5 WP3 â€” ClientCertAuthenticator with real etcd + real rustls peer certificates.
 
 #![allow(
     clippy::expect_used,
@@ -11,6 +11,7 @@
     clippy::many_single_char_names
 )]
 
+use async_trait::async_trait;
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -40,8 +41,9 @@ struct RecordingAudit {
     events: std::sync::Mutex<Vec<AuditEvent>>,
 }
 
+#[async_trait]
 impl AuditSink for RecordingAudit {
-    fn record(&self, event: &AuditEvent) -> Result<()> {
+    async fn record(&self, event: &AuditEvent) -> Result<()> {
         if let Ok(mut g) = self.events.lock() {
             g.push(event.clone());
         }
@@ -377,7 +379,7 @@ async fn real_etcd_forged_headers_irrelevant_to_authenticator_identity()
     let h = build_harness("wp3-hdr").await?;
     let worker = seed_issued_worker(&h, "wp3-worker-hdr").await?;
     let peer = peer_from_leaf(&worker.leaf_der);
-    // Authenticator has no header channel — identity comes only from peer+etcd.
+    // Authenticator has no header channel â€” identity comes only from peer+etcd.
     let session = h
         .authenticator
         .authenticate("req-hdr", Some(&peer), auth_now_unix())

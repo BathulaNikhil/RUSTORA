@@ -2,6 +2,7 @@
 
 #![allow(dead_code, unreachable_pub)]
 
+use async_trait::async_trait;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -163,8 +164,9 @@ impl CapturingAuditSink {
     }
 }
 
+#[async_trait]
 impl AuditSink for CapturingAuditSink {
-    fn record(&self, event: &AuditEvent) -> Result<()> {
+    async fn record(&self, event: &AuditEvent) -> Result<()> {
         if let Ok(mut guard) = self.events.lock() {
             guard.push(event.clone());
         }

@@ -97,8 +97,8 @@ impl ControlPlaneMetaGrpcService {
     }
 }
 
-fn record_audit_checked(audit_sink: &Arc<dyn AuditSink>, event: &AuditEvent) {
-    if let Err(err) = audit_sink.record(event) {
+async fn record_audit_checked(audit_sink: &Arc<dyn AuditSink>, event: &AuditEvent) {
+    if let Err(err) = audit_sink.record(event).await {
         tracing::error!(
             audit_id = %event.audit_id,
             request_id = %event.request_id,
@@ -210,7 +210,8 @@ impl ControlPlaneMetaService for ControlPlaneMetaGrpcService {
                     AuditOutcome::Denied,
                 )
                 .with_reason("authenticator not configured; failing closed"),
-            );
+            )
+            .await;
             return Err(error_to_status(&RustoraError::unauthenticated(
                 "authentication is required and no authenticator is configured",
             )));
@@ -221,35 +222,43 @@ impl ControlPlaneMetaService for ControlPlaneMetaGrpcService {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default();
 
-        let creds = AuthCredentials::from_authorization_header(auth_header).map_err(|err| {
-            record_audit_checked(
-                &self.audit_sink,
-                &AuditEvent::new(
-                    &request_id,
-                    Principal::new("anonymous", PrincipalKind::HumanOidc),
-                    Action::Get,
-                    resource.clone(),
-                    AuditOutcome::Denied,
+        let creds = match AuthCredentials::from_authorization_header(auth_header) {
+            Ok(creds) => creds,
+            Err(err) => {
+                record_audit_checked(
+                    &self.audit_sink,
+                    &AuditEvent::new(
+                        &request_id,
+                        Principal::new("anonymous", PrincipalKind::HumanOidc),
+                        Action::Get,
+                        resource.clone(),
+                        AuditOutcome::Denied,
+                    )
+                    .with_reason(err.message()),
                 )
-                .with_reason(err.message()),
-            );
-            error_to_status(&err)
-        })?;
+                .await;
+                return Err(error_to_status(&err));
+            }
+        };
 
-        let principal = authenticator.authenticate(&creds).await.map_err(|err| {
-            record_audit_checked(
-                &self.audit_sink,
-                &AuditEvent::new(
-                    &request_id,
-                    Principal::new("unverified", PrincipalKind::HumanOidc),
-                    Action::Get,
-                    resource.clone(),
-                    AuditOutcome::Denied,
+        let principal = match authenticator.authenticate(&creds).await {
+            Ok(principal) => principal,
+            Err(err) => {
+                record_audit_checked(
+                    &self.audit_sink,
+                    &AuditEvent::new(
+                        &request_id,
+                        Principal::new("unverified", PrincipalKind::HumanOidc),
+                        Action::Get,
+                        resource.clone(),
+                        AuditOutcome::Denied,
+                    )
+                    .with_reason(err.message()),
                 )
-                .with_reason(err.message()),
-            );
-            error_to_status(&err)
-        })?;
+                .await;
+                return Err(error_to_status(&err));
+            }
+        };
 
         let decision = self
             .authorizer
@@ -272,7 +281,8 @@ impl ControlPlaneMetaService for ControlPlaneMetaGrpcService {
                         AuditOutcome::Allowed,
                     )
                     .with_reason(matched_policy),
-                );
+                )
+                .await;
             }
             AuthzDecision::Deny { reason } => {
                 record_audit_checked(
@@ -285,7 +295,8 @@ impl ControlPlaneMetaService for ControlPlaneMetaGrpcService {
                         AuditOutcome::Denied,
                     )
                     .with_reason(reason.clone()),
-                );
+                )
+                .await;
                 return Err(error_to_status(&RustoraError::permission_denied(reason)));
             }
         }
@@ -358,37 +369,45 @@ impl ControlPlaneResourceGrpcService {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default();
 
-        let creds = AuthCredentials::from_authorization_header(raw_auth).map_err(|err| {
-            let _ = self.audit_sink.record(
-                &AuditEvent::new(
-                    &request_id,
-                    Principal::new("anonymous", PrincipalKind::HumanOidc),
-                    action,
-                    resource.clone(),
-                    AuditOutcome::Denied,
-                )
-                .with_reason(err.message()),
-            );
-            error_to_status(&err)
-        })?;
-
-        let principal = self
-            .authenticator
-            .authenticate(&creds)
-            .await
-            .map_err(|err| {
-                let _ = self.audit_sink.record(
-                    &AuditEvent::new(
-                        &request_id,
-                        Principal::new("unverified", PrincipalKind::HumanOidc),
-                        action,
-                        resource.clone(),
-                        AuditOutcome::Denied,
+        let creds = match AuthCredentials::from_authorization_header(raw_auth) {
+            Ok(creds) => creds,
+            Err(err) => {
+                let _ = self
+                    .audit_sink
+                    .record(
+                        &AuditEvent::new(
+                            &request_id,
+                            Principal::new("anonymous", PrincipalKind::HumanOidc),
+                            action,
+                            resource.clone(),
+                            AuditOutcome::Denied,
+                        )
+                        .with_reason(err.message()),
                     )
-                    .with_reason(err.message()),
-                );
-                error_to_status(&err)
-            })?;
+                    .await;
+                return Err(error_to_status(&err));
+            }
+        };
+
+        let principal = match self.authenticator.authenticate(&creds).await {
+            Ok(principal) => principal,
+            Err(err) => {
+                let _ = self
+                    .audit_sink
+                    .record(
+                        &AuditEvent::new(
+                            &request_id,
+                            Principal::new("unverified", PrincipalKind::HumanOidc),
+                            action,
+                            resource.clone(),
+                            AuditOutcome::Denied,
+                        )
+                        .with_reason(err.message()),
+                    )
+                    .await;
+                return Err(error_to_status(&err));
+            }
+        };
 
         let decision = self
             .authorizer
@@ -401,29 +420,35 @@ impl ControlPlaneResourceGrpcService {
 
         match decision {
             AuthzDecision::Allow { matched_policy } => {
-                let _ = self.audit_sink.record(
-                    &AuditEvent::new(
-                        &request_id,
-                        principal.clone(),
-                        action,
-                        resource,
-                        AuditOutcome::Allowed,
+                let _ = self
+                    .audit_sink
+                    .record(
+                        &AuditEvent::new(
+                            &request_id,
+                            principal.clone(),
+                            action,
+                            resource,
+                            AuditOutcome::Allowed,
+                        )
+                        .with_reason(matched_policy),
                     )
-                    .with_reason(matched_policy),
-                );
+                    .await;
                 Ok((request_id, principal))
             }
             AuthzDecision::Deny { reason } => {
-                let _ = self.audit_sink.record(
-                    &AuditEvent::new(
-                        &request_id,
-                        principal,
-                        action,
-                        resource,
-                        AuditOutcome::Denied,
+                let _ = self
+                    .audit_sink
+                    .record(
+                        &AuditEvent::new(
+                            &request_id,
+                            principal,
+                            action,
+                            resource,
+                            AuditOutcome::Denied,
+                        )
+                        .with_reason(reason.clone()),
                     )
-                    .with_reason(reason.clone()),
-                );
+                    .await;
                 Err(error_to_status(&RustoraError::permission_denied(reason)))
             }
         }

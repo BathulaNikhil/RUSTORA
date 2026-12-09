@@ -145,7 +145,8 @@ pub async fn enforce_worker_mtls_authz(
             Action::Get,
             AuditOutcome::Denied,
             "worker_authz_denied:authenticator_not_configured",
-        )?;
+        )
+        .await?;
         return Err(RustoraError::unauthenticated(
             "worker authentication is required and no client certificate authenticator is configured",
         ));
@@ -172,7 +173,8 @@ pub async fn enforce_worker_mtls_authz(
             operation.action(),
             AuditOutcome::Denied,
             "worker_authz_denied:missing_path_node_scope",
-        )?;
+        )
+        .await?;
         return Err(RustoraError::permission_denied(
             "worker authorization requires a self-scoped node path",
         ));
@@ -188,7 +190,8 @@ pub async fn enforce_worker_mtls_authz(
                 operation.action(),
                 AuditOutcome::Denied,
                 "worker_authz_denied:scope_mismatch",
-            )?;
+            )
+            .await?;
             return Err(sanitize_worker_authz_error(&err));
         }
     };
@@ -205,7 +208,8 @@ pub async fn enforce_worker_mtls_authz(
             operation.as_str(),
             scope.node_uid()
         ),
-    )?;
+    )
+    .await?;
 
     Ok((session, scope))
 }
@@ -295,7 +299,7 @@ fn sanitize_worker_authz_error(err: &RustoraError) -> RustoraError {
     }
 }
 
-fn record_worker_authz_audit(
+async fn record_worker_authz_audit(
     sink: &dyn AuditSink,
     request_id: &str,
     principal: &Principal,
@@ -318,5 +322,5 @@ fn record_worker_authz_audit(
     .with_stage(AuditStage::ResponseComplete)
     .with_source_component("worker_authz")
     .with_reason(reason.into());
-    sink.record(&event)
+    sink.record(&event).await
 }

@@ -35,6 +35,7 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 use crate::admin_credential_routes::admin_credential_routes;
+use crate::audit_routes::audit_routes;
 use crate::enrollment_routes::enrollment_routes;
 use crate::enrollment_store::EnrollmentService;
 use crate::worker_routes::worker_routes;
@@ -64,6 +65,8 @@ pub struct ApiState {
     pub enrollment_service: Option<EnrollmentService>,
     /// Gate 2C.5 WP3/WP4 worker mTLS authenticator (optional; required for worker-protected nests).
     pub client_cert_authenticator: Option<Arc<ClientCertAuthenticator>>,
+    /// Optional durable audit reader (`ADR-029`); absent when tracing-only.
+    pub pg_audit: Option<Arc<crate::audit_pg::PgAuditSink>>,
 }
 
 impl ApiState {
@@ -88,7 +91,13 @@ impl ApiState {
             shutdown_rx: None,
             enrollment_service: None,
             client_cert_authenticator: None,
+            pg_audit: None,
         }
+    }
+
+    pub fn with_pg_audit(mut self, pg: Arc<crate::audit_pg::PgAuditSink>) -> Self {
+        self.pg_audit = Some(pg);
+        self
     }
 
     pub fn with_authenticator(mut self, authenticator: Arc<dyn Authenticator>) -> Self {
@@ -287,7 +296,7 @@ pub fn build_router(state: ApiState, request_timeout: Duration) -> Router {
         )
         .route("/api/v1alpha1/watch/{resource}", get(handle_watch_cluster));
 
-    admin_credential_routes(enrollment_routes(router))
+    audit_routes(admin_credential_routes(enrollment_routes(router)))
         .merge(worker)
         .fallback(handle_not_found)
         .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
@@ -316,8 +325,8 @@ pub(crate) fn extract_request_id(headers: &HeaderMap) -> String {
 ///
 /// **Not durable.** Sink failures are logged and do **not** roll back the HTTP
 /// decision. Enrollment, CA, worker mTLS, and worker route audits remain fail-closed.
-fn record_rest_audit(state: &ApiState, event: &AuditEvent) {
-    if let Err(err) = state.audit_sink.record(event) {
+async fn record_rest_audit(state: &ApiState, event: &AuditEvent) {
+    if let Err(err) = state.audit_sink.record(event).await {
         tracing::error!(
             audit_id = %event.audit_id,
             request_id = %event.request_id,
@@ -340,6 +349,7 @@ fn oidc_audit_event(
         .with_reason(reason)
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn enforce_authn_authz(
     state: &ApiState,
     headers: &HeaderMap,
@@ -359,7 +369,8 @@ pub(crate) async fn enforce_authn_authz(
                 AuditOutcome::Denied,
                 "authenticator not configured; failing closed",
             ),
-        );
+        )
+        .await;
         return Err(RustoraError::unauthenticated(
             "authentication is required and no authenticator is configured",
         ));
@@ -384,7 +395,8 @@ pub(crate) async fn enforce_authn_authz(
                     AuditOutcome::Denied,
                     err.message(),
                 ),
-            );
+            )
+            .await;
             return Err(err);
         }
     };
@@ -403,7 +415,8 @@ pub(crate) async fn enforce_authn_authz(
                     AuditOutcome::Denied,
                     err.message(),
                 ),
-            );
+            )
+            .await;
             return Err(err);
         }
     };
@@ -427,7 +440,8 @@ pub(crate) async fn enforce_authn_authz(
                     AuditOutcome::Allowed,
                     matched_policy,
                 ),
-            );
+            )
+            .await;
             Ok(principal)
         }
         AuthzDecision::Deny { reason } => {
@@ -442,7 +456,8 @@ pub(crate) async fn enforce_authn_authz(
                     AuditOutcome::Denied,
                     reason.clone(),
                 ),
-            );
+            )
+            .await;
             Err(RustoraError::permission_denied(reason))
         }
     }

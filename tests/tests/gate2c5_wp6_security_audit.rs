@@ -1,4 +1,4 @@
-//! Gate 2C.5 WP6 — security audit integration coverage (schema, redaction, worker route audits).
+//! Gate 2C.5 WP6 â€” security audit integration coverage (schema, redaction, worker route audits).
 
 #![allow(
     clippy::expect_used,
@@ -11,6 +11,7 @@
     clippy::many_single_char_names
 )]
 
+use async_trait::async_trait;
 mod common;
 
 use std::sync::Arc;
@@ -27,8 +28,9 @@ struct RecordingAudit {
     events: std::sync::Mutex<Vec<AuditEvent>>,
 }
 
+#[async_trait]
 impl AuditSink for RecordingAudit {
-    fn record(&self, event: &AuditEvent) -> Result<()> {
+    async fn record(&self, event: &AuditEvent) -> Result<()> {
         let prepared = event.clone().prepare_for_record()?;
         self.events
             .lock()
@@ -38,8 +40,8 @@ impl AuditSink for RecordingAudit {
     }
 }
 
-#[test]
-fn wp6_audit_schema_version_unique_ids_and_source_component()
+#[tokio::test]
+async fn wp6_audit_schema_version_unique_ids_and_source_component()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let a = AuditEvent::new(
         "corr-1",
@@ -72,7 +74,7 @@ fn wp6_audit_schema_version_unique_ids_and_source_component()
     assert_ne!(a.audit_id, b.audit_id);
 
     let sink = RecordingAudit::default();
-    sink.record(&a)?;
+    sink.record(&a).await?;
     let stored = sink.events.lock().unwrap().clone();
     assert_eq!(stored[0].source_component.as_deref(), Some("rest_oidc"));
     assert_eq!(stored[0].schema_version, AUDIT_EVENT_SCHEMA_VERSION);
@@ -119,8 +121,8 @@ fn wp6_redaction_blocks_secret_categories_in_serialized_audit()
     Ok(())
 }
 
-#[test]
-fn wp6_tracing_and_composite_sink_prepare_events() -> Result<()> {
+#[tokio::test]
+async fn wp6_tracing_and_composite_sink_prepare_events() -> Result<()> {
     let event = AuditEvent::new(
         "req-ok",
         Principal::new("system:node:a", PrincipalKind::WorkerNode),
@@ -136,13 +138,13 @@ fn wp6_tracing_and_composite_sink_prepare_events() -> Result<()> {
     .with_reason("worker_route_response:unimplemented op=list_workloads http=501")
     .with_source_component("worker_routes");
 
-    TracingAuditSink.record(&event)?;
+    TracingAuditSink.record(&event).await?;
     let recorder = Arc::new(RecordingAudit::default());
     let composite = CompositeAuditSink::new(vec![
         Arc::new(TracingAuditSink) as Arc<dyn AuditSink>,
         Arc::clone(&recorder) as Arc<dyn AuditSink>,
     ]);
-    composite.record(&event)?;
+    composite.record(&event).await?;
     assert_eq!(recorder.events.lock().unwrap().len(), 1);
     Ok(())
 }

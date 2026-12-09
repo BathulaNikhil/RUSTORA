@@ -1,13 +1,13 @@
 # RUSTORA — Phase 2 Known Limitations & Architectural Boundaries
 
-- **Last Updated:** 2026-12-07 (Gate 2C.6 WP 2C.6.5 revocation cache)
+- **Last Updated:** 2026-12-08 (Gate 2C.6 WP 2C.6.10 disposition)
 - **Owner:** Principal Architect
 
 This document honestly tracks intentional Phase 2 boundaries and unresolved cross-phase limitations so neither operators nor reviewers misinterpret Phase 2 deliverables as full production certification or Kubernetes conformance.
 
 | ID | Category | Limitation / Boundary | Target Phase / Mitigation |
 | :--- | :--- | :--- | :--- |
-| **P2-LIM-11** | Cert lifecycle (Gate 2C.6) | WP 2C.6.4–2C.6.6 **implemented** (`WP_2C_6_6_ACCEPTED_WITH_LIMITATIONS`): revoke + `EtcdRevocationCache` + expiry authn/renew deny + bootstrap re-enroll with `node_uid` continuity and CAS retirees. Remaining: no TCP kill (by design), worker self-revoke (`UD-2C6-01`), ADR-027 still Proposed, durable audit (`UD-2C6-05`) tracing-only, `Revoke` not auto-granted to legacy roles, adversarial suite (WP 2C.6.7), gate close (WP 2C.6.8). Lost checkpoint (not just credentials) still requires admin revoke before name reassignment. | WP 2C.6.7–2C.6.8; later self-revoke/audit durability ADRs |
+| **P2-LIM-11** | Cert lifecycle (Gate 2C.6) | Gate **`GATE_2C_6_ACCEPTED_WITH_LIMITATIONS`**; WP **2C.6.10** **`WP_2C_6_10_ACCEPTED_WITH_LIMITATIONS`**. **Closed:** L-01 (`ADR-029`); L-02 ADR-027 Accepted with Conditions; L-04 WP9C. **L-03:** **RISK-ACCEPTED** (**ADR-030 Option B**; keep-alive same-socket 401; TCP kill not implemented). **L-05:** **PARTIALLY CLOSED** — Windows full WS EXIT 0 (164/0/71); Ubuntu 24.04.1 re-run blocked by hung WSL. L-06–L-08 unchanged. See `GATE_2C_6_10_FINAL_REPORT.md`. | Self-revoke ADR; CONN-08 if long streams; admin reset Ubuntu WSL for L-05 close |
 | **P2-LIM-01** | Transport | Worker-to-control-plane communication uses HTTPS + mTLS (`rustls`), while `--grpc-bind` remains strictly loopback-only (`127.0.0.1` / `::1`). | Phase 3+ Tonic `tls-ring` mTLS listener + independent audit. |
 | **P2-LIM-02** | Networking | Phase 2 executes real `containerd` pod sandboxes and containers using default/host sandbox networking without full Cilium/Calico CNI plugin orchestration, Service VIPs, or NetworkPolicy. | Phase 5 (CNI Networking). |
 | **P2-LIM-03** | Storage | Phase 2 does not implement CSI volume provisioning/attach/mount (Longhorn or generic CSI) or persistent volume fencing. | Phase 6 (CSI Storage). |

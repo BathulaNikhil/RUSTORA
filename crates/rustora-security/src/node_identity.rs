@@ -545,8 +545,9 @@ impl AuditedNodeCa {
             name: Some(sanitize_audit_name(&request.node_name)),
         };
 
-        let (identity, validated_csr) =
-            self.pre_validate_and_audit(request_id, &actor, &resource, request)?;
+        let (identity, validated_csr) = self
+            .pre_validate_and_audit(request_id, &actor, &resource, request)
+            .await?;
 
         let issued = match self.ca.issue_node_certificate(request).await {
             Ok(cert) => cert,
@@ -567,19 +568,22 @@ impl AuditedNodeCa {
                         validated_csr.public_key_sha256_hex(),
                         err.message()
                     ),
-                )?;
+                )
+                .await?;
                 return Err(err);
             }
         };
 
-        let verified = self.post_verify_and_audit(
-            request_id,
-            &actor,
-            &resource,
-            &identity,
-            validated_csr.public_key_sha256_hex(),
-            &issued,
-        )?;
+        let verified = self
+            .post_verify_and_audit(
+                request_id,
+                &actor,
+                &resource,
+                &identity,
+                validated_csr.public_key_sha256_hex(),
+                &issued,
+            )
+            .await?;
 
         // Fail closed: never return an issued certificate if audit recording fails.
         self.record_audit(
@@ -596,12 +600,12 @@ impl AuditedNodeCa {
                 verified.not_before_unix,
                 verified.not_after_unix,
             ),
-        )?;
+        ).await?;
 
         Ok(issued)
     }
 
-    fn pre_validate_and_audit(
+    async fn pre_validate_and_audit(
         &self,
         request_id: &str,
         actor: &Principal,
@@ -617,7 +621,8 @@ impl AuditedNodeCa {
                     resource.clone(),
                     AuditOutcome::Denied,
                     format!("node identity validation failed: {}", err.message()),
-                )?;
+                )
+                .await?;
                 return Err(err);
             }
         };
@@ -635,7 +640,8 @@ impl AuditedNodeCa {
                         identity.node_uid(),
                         err.message()
                     ),
-                )?;
+                )
+                .await?;
                 return Err(err);
             }
         };
@@ -643,7 +649,7 @@ impl AuditedNodeCa {
         Ok((identity, validated_csr))
     }
 
-    fn post_verify_and_audit(
+    async fn post_verify_and_audit(
         &self,
         request_id: &str,
         actor: &Principal,
@@ -672,7 +678,8 @@ impl AuditedNodeCa {
                         identity.node_uid(),
                         err.message()
                     ),
-                )?;
+                )
+                .await?;
                 return Err(err);
             }
         };
@@ -687,13 +694,14 @@ impl AuditedNodeCa {
                 resource.clone(),
                 AuditOutcome::Failed,
                 format!("node_uid={} {}", identity.node_uid(), err.message()),
-            )?;
+            )
+            .await?;
             return Err(err);
         }
         Ok(verified)
     }
 
-    fn record_audit(
+    async fn record_audit(
         &self,
         request_id: &str,
         actor: Principal,
@@ -704,7 +712,7 @@ impl AuditedNodeCa {
         let event = AuditEvent::new(request_id, actor, Action::Create, resource, outcome)
             .with_source_component("audited_node_ca")
             .with_reason(reason);
-        self.audit_sink.record(&event)
+        self.audit_sink.record(&event).await
     }
 }
 
@@ -1107,6 +1115,7 @@ fn sanitize_audit_name(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use async_trait::async_trait;
     use std::collections::HashSet;
     use std::sync::Mutex;
 
@@ -1142,8 +1151,9 @@ mod tests {
         }
     }
 
+    #[async_trait]
     impl AuditSink for RecordingAuditSink {
-        fn record(&self, event: &AuditEvent) -> Result<()> {
+        async fn record(&self, event: &AuditEvent) -> Result<()> {
             if let Ok(guard) = self.fail_next.lock()
                 && *guard
             {

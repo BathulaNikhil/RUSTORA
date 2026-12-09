@@ -1,6 +1,8 @@
 //! Versioned REST (Axum) and gRPC (Tonic/Prost) control-plane API servers (`ADR-014`, `ADR-019`, `ADR-020`).
 
 pub mod admin_credential_routes;
+pub mod audit_pg;
+pub mod audit_routes;
 pub mod enrollment_routes;
 pub mod enrollment_store;
 pub mod grpc;
@@ -27,6 +29,8 @@ pub mod proto {
 pub use admin_credential_routes::{
     RevokeNodeCredentialRequest, RevokeNodeCredentialResponse, admin_credential_routes,
 };
+pub use audit_pg::PgAuditSink;
+pub use audit_routes::{audit_routes, authorize_audit_get};
 pub use enrollment_routes::{EnrollmentHttpResponse, EnrollmentListResponse};
 pub use enrollment_store::{
     EnrollmentService, EnrollmentSubmitRequest, EnrollmentSubmitResponse,

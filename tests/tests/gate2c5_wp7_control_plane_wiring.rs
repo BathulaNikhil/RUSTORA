@@ -1,4 +1,4 @@
-//! Gate 2C.5 WP7 — control-plane security composition path (real etcd + real rustls).
+//! Gate 2C.5 WP7 â€” control-plane security composition path (real etcd + real rustls).
 //!
 //! Proves `build_worker_mtls_security_from_ca_files` + `apply_worker_mtls_security`
 //! (the same helpers used by `apps/rustora-control-plane`) authenticate workers on
@@ -15,6 +15,7 @@
     clippy::many_single_char_names
 )]
 
+use async_trait::async_trait;
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -48,8 +49,9 @@ struct RecordingAudit {
     events: std::sync::Mutex<Vec<AuditEvent>>,
 }
 
+#[async_trait]
 impl AuditSink for RecordingAudit {
-    fn record(&self, event: &AuditEvent) -> Result<()> {
+    async fn record(&self, event: &AuditEvent) -> Result<()> {
         if let Ok(mut g) = self.events.lock() {
             g.push(event.clone());
         }

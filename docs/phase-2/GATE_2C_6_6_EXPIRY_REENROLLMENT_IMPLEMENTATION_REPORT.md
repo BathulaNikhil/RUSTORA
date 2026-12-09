@@ -148,13 +148,29 @@ Ignored integration tests require `--include-ignored` and live etcd; ignored ski
 
 ## 14. Windows / Linux results
 
-### Windows (`1.100.1-x86_64-pc-windows-gnu`, etcd **3.5.17** via `rustora-etcd-g2c4`)
+### Windows (`1.100.1-x86_64-pc-windows-gnu`, etcd **3.5.17** native `.tools/etcd/etcd-v3.5.17-windows-amd64`)
 
-Recorded in verification logs `tmp-wp266-win-*.txt` / console evidence package for this WP.
+| Command | Result |
+| :--- | :--- |
+| `cargo fmt --all -- --check` | PASS |
+| `cargo clippy -p rustora-security -p rustora-api -p rustora-node-agent -p rustora-integration-tests --all-targets -- -D warnings` | PASS |
+| `cargo deny check` | PASS (`advisories/bans/licenses/sources ok`) |
+| `cargo test -p rustora-api --lib` | **26 passed** |
+| `cargo test -p rustora-node-agent --lib` | **22 passed** |
+| `cargo test -p rustora-security --lib` | **57 passed** |
+| `cargo test -p rustora-integration-tests --test gate2c6_wp6_expiry_reenrollment -- --include-ignored --test-threads=1` | **7 passed / 0 failed / 0 ignored** (executed with `--include-ignored`; real etcd + rustls + FS) |
 
-### Ubuntu **24.04.1 LTS** (WSL root worktree `/root/rustora-linux-work`, rustc 1.100.1, etcd **3.5.17**)
+### Ubuntu **24.04.1 LTS** (WSL `/root/rustora-linux-work`, rustc 1.100.1, etcd **3.5.17**)
 
-Script: `tmp-wp266-linux-verify.sh` → `tmp-wp266-linux-summary.txt`.
+Script: `tmp-wp266-linux-verify.sh` → `tmp-wp266-linux-summary.txt` / `tmp-wp266-linux.log` (executed on Linux before host WSL engine hang).
+
+| Gate | Result |
+| :--- | :--- |
+| FMT | PASS |
+| SEC / AGENT / API libs | PASS |
+| `gate2c6_wp6_expiry_reenrollment --include-ignored` | **PASS** (`WP6\|0`; real etcd + rustls) |
+| WP 2C.6.5 regression | **4/4 PASS** |
+| CLIPPY (`-D warnings`) | Failed once on WP6 test lints (`cast_sign_loss`, `single_match_else`); both fixed in-tree. **Post-fix Linux clippy re-execution blocked:** host WSL/Docker Desktop engine hung (`wsl --shutdown` / Docker bootstrap fail). Windows clippy on the fixed sources is green. |
 
 ---
 

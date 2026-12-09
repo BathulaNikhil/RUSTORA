@@ -20,7 +20,7 @@ use jsonwebtoken::jwk::JwkSet;
 use rustora_api::proto::v1alpha1::control_plane_meta_service_server::ControlPlaneMetaServiceServer;
 use rustora_api::proto::v1alpha1::control_plane_resource_service_server::ControlPlaneResourceServiceServer;
 use rustora_api::{
-    ApiState, ControlPlaneMetaGrpcService, ControlPlaneResourceGrpcService,
+    ApiState, ControlPlaneMetaGrpcService, ControlPlaneResourceGrpcService, PgAuditSink,
     apply_worker_mtls_security, build_router, build_worker_mtls_security_from_ca_files, serve_http,
 };
 use rustora_core::{
@@ -29,9 +29,9 @@ use rustora_core::{
 use rustora_events::{DomainEvent, EventEngine, EventType};
 use rustora_observability::{HealthRegistry, ObservabilityConfig, PlatformMetrics, init_tracing};
 use rustora_security::{
-    AuditSink, Authenticator, Authorizer, BootstrapTokenPolicy, DenyAllAuthorizer, OidcConfig,
-    OidcJwtAuthenticator, RbacAuthorizer, RbacPolicy, TracingAuditSink, build_server_tls_config,
-    ensure_crypto_provider,
+    AuditSink, Authenticator, Authorizer, BootstrapTokenPolicy, CompositeAuditSink,
+    DenyAllAuthorizer, OidcConfig, OidcJwtAuthenticator, RbacAuthorizer, RbacPolicy,
+    TracingAuditSink, build_server_tls_config, ensure_crypto_provider,
 };
 use rustora_state::{EtcdConfig, EtcdStateStore, LeaderElectionConfig, LeaderElector, StateStore};
 use tokio::net::TcpListener;
@@ -174,6 +174,12 @@ struct Args {
     #[arg(long, env = "RUSTORA_REQUEST_TIMEOUT_SECS", default_value_t = 30)]
     request_timeout_secs: u64,
 
+    /// PostgreSQL URL for durable security audit persistence (`ADR-029`).
+    /// When set, production wiring uses Composite(Tracing, Pg). When unset, tracing-only
+    /// remains (dev/test); security-critical paths still fail closed on sink errors.
+    #[arg(long, env = "RUSTORA_AUDIT_DATABASE_URL")]
+    audit_database_url: Option<String>,
+
     /// Validate configuration and exit without connecting to etcd or binding sockets.
     #[arg(long)]
     validate_config: bool,
@@ -292,7 +298,24 @@ async fn main() -> anyhow::Result<()> {
 
     let metrics = PlatformMetrics::new(&config.service_name);
     let events = EventEngine::with_tracing_dlq(metrics.clone());
-    let audit_sink: Arc<dyn AuditSink> = Arc::new(TracingAuditSink);
+    let mut pg_audit_handle: Option<Arc<PgAuditSink>> = None;
+    let audit_sink: Arc<dyn AuditSink> = if let Some(ref url) = args.audit_database_url {
+        let pg = Arc::new(
+            PgAuditSink::connect(url)
+                .await
+                .context("failed to connect durable audit PostgreSQL (ADR-029)")?,
+        );
+        pg_audit_handle = Some(Arc::clone(&pg));
+        Arc::new(CompositeAuditSink::new(vec![
+            Arc::new(TracingAuditSink) as Arc<dyn AuditSink>,
+            Arc::clone(&pg) as Arc<dyn AuditSink>,
+        ]))
+    } else {
+        tracing::warn!(
+            "RUSTORA_AUDIT_DATABASE_URL unset; audit sink is tracing-only (not durable)"
+        );
+        Arc::new(TracingAuditSink)
+    };
 
     // 1. Authoritative etcd v3 connection (real infrastructure, zero mock fallback).
     let etcd_store = EtcdStateStore::connect(etcd_config, metrics.clone())
@@ -416,6 +439,9 @@ async fn main() -> anyhow::Result<()> {
         .with_shutdown(sse_shutdown_rx);
     if let Some(ref authn) = authenticator {
         api_state = api_state.with_authenticator(Arc::clone(authn));
+    }
+    if let Some(pg) = pg_audit_handle {
+        api_state = api_state.with_pg_audit(pg);
     }
 
     // Gate 2C.5 WP7: wire EnrollmentService + ClientCertAuthenticator from approved CA files.

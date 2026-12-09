@@ -1,9 +1,9 @@
 # RUSTORA — Gate 2C.6 Test Acceptance Matrix
 
 - **Gate:** Gate 2C.6
-- **Date:** 2026-12-07
-- **Status:** **WP 2C.6.2–2C.6.6 evidence recorded** (`WP_2C_6_6_ACCEPTED_WITH_LIMITATIONS`); WP 2C.6.7–2C.6.8 not started
-- **Normative:** `ADR-026`, `ADR-027` (Proposed), `ADR-028` (**Accepted with Conditions**), `GATE_2C_6_CERTIFICATE_LIFECYCLE_ARCHITECTURE.md`
+- **Date:** 2026-12-08
+- **Status:** **`GATE_2C_6_ACCEPTED_WITH_LIMITATIONS`**; WP **2C.6.10** **`WP_2C_6_10_ACCEPTED_WITH_LIMITATIONS`** (`GATE_2C_6_10_FINAL_REPORT.md`) — do not auto-promote
+- **Normative:** `ADR-026`, `ADR-027` (**Accepted with Conditions**), `ADR-028` (**Accepted with Conditions**), `ADR-029` (**Accepted with Conditions**), `GATE_2C_6_CERTIFICATE_LIFECYCLE_ARCHITECTURE.md`
 - **Rules:** Prefer real rustls + real etcd. Mocks alone are insufficient for Critical/High. No K8s conformance claims.
 
 ---
@@ -27,7 +27,7 @@
 | **T-REN-02** | Renew without client cert | TLS-Live | 401 | **PASS** |
 | **T-REN-03** | Cross-node path renew | TLS-Live + etcd | 403 | **PASS** |
 | **T-REN-04** | Renew with revoked current serial | TLS-Live + etcd | 401 | **PASS** |
-| **T-REN-05** | Renew with expired leaf | TLS-Live + etcd | 401; no new serial | **LIMITATION** (authn expiry deny; dedicated short-TTL renew case not newly instrumented) |
+| **T-REN-05** | Renew with expired leaf | TLS-Live + etcd | 401; no new serial | **PASS** via WP6 `t_exp_02_expired_cannot_renew_over_mtls` + WP7 expired path (final Gate 2C.6.8 reconciliation) |
 | **T-REN-06** | Caller-supplied TTL ignored / absent | Unit + TLS | CA policy TTL only | **PASS** (no TTL field; CA default) |
 | **T-REN-07** | Concurrent renew race | etcd-Real | Exactly one winner | **PASS** |
 | **T-REN-08** | Serial collision | etcd-Real | Fail closed; no overwrite | **PASS** (KeyNotExists + retry path) |
@@ -96,12 +96,28 @@
 
 ## 7. Audit tests
 
-| ID | Case | Expected |
-| :--- | :--- | :--- |
-| **T-AUD-L01** | Renew success/failure audited | Allowed/Denied/Failed; no secrets |
-| **T-AUD-L02** | Revoke committed audited | Allowed |
-| **T-AUD-L03** | Cache stale / watch recovery audited | Present; scrubbed |
-| **T-AUD-L04** | Redaction regression | PEM/JWT/bootstrap absent |
+| ID | Case | Expected | WP 2C.6.7 evidence |
+| :--- | :--- | :--- | :--- |
+| **T-AUD-L01** | Renew success/failure audited | Allowed/Denied/Failed; no secrets | **PASS** prior renew + WP7 revoke/renew trails |
+| **T-AUD-L02** | Revoke committed audited | Allowed | **PASS** WP7 `Action::Revoke` present |
+| **T-AUD-L03** | Cache stale / watch recovery audited | Present; scrubbed | **PASS** prior WP5 + WP7 degraded deny |
+| **T-AUD-L04** | Redaction regression | PEM/JWT/bootstrap absent | **PASS** WP7 `assert_no_secrets` |
+
+---
+
+## 7b. Consolidated adversarial / cross-component (WP 2C.6.7)
+
+| ID | Case | Env | Expected | Evidence |
+| :--- | :--- | :--- | :--- | :--- |
+| **T-ADV-01** | Renew vs emergency revoke (Barrier, 8×) | etcd | Old leaf never auths after settle | **PASS** `t_adv_renew_vs_revoke_*` Win+Ubuntu |
+| **T-ADV-02** | Auto-approve mint without global policy | etcd | PermissionDenied | **PASS** |
+| **T-ADV-03** | Cross-node / spoofed session renew | etcd | Denied | **PASS** |
+| **T-ADV-04** | Expired cannot auth/renew; bootstrap recovers UID | etcd+mTLS | Deny then Issued same UID | **PASS** |
+| **T-ADV-05** | Dual cache instances after revoke | etcd | Both deny | **PASS** |
+| **T-ADV-06** | Concurrent token replay re-enroll | etcd | Exactly one Issued | **PASS** |
+| **T-ADV-07** | Revoke then renew + secret redaction | etcd | Renew denied; no PEM secrets | **PASS** |
+| **T-ADV-08** | Cache stop after revoke | etcd | Still Unauthenticated | **PASS** |
+| **T-ADV-FS** | Corrupt local credentials | Agent-FS | Requires bootstrap | **PASS** |
 
 ---
 
@@ -124,7 +140,7 @@
 | :--- | :--- |
 | Durable audit recovery | Future ADR |
 | Worker self-revoke | UD-2C6-01 |
-| Optional rotation-confirm RPC | `UD-2C6-04` closed for Gate 2C.6 by **ADR-027** (timer-only); optional future confirm ADR remains open |
+| Optional rotation-confirm RPC | `UD-2C6-04` closed; **ADR-027 Accepted with Conditions** (timer-only). Optional future confirm = separate ADR only |
 
 ---
 
@@ -135,3 +151,30 @@
 3. No stale-cache Allow.  
 4. No revoked/expired authentication.  
 5. Explicit statement renew/revoke implemented; durable audit still tracing-only unless ADR changes.
+
+### Final Gate 2C.6.8 execution (2026-12-08)
+
+| Platform | Lifecycle WP2–WP7 (`--include-ignored`) | fmt | deny | Notes |
+| :--- | :--- | :---: | :---: | :--- |
+| Windows gnu 1.100.1 + etcd 3.5.17 | **34/34 PASS** | PASS | PASS | Scoped clippy PASS; full workspace clippy/test **environment-blocked** (paging/mmap) |
+| Ubuntu 24.04.1 + etcd 3.5.17 | **34/34 PASS** | PASS | PASS | Scoped clippy PASS; `cargo test --workspace --locked` → 168 pass / 0 fail / 65 ignored |
+
+**Verdict:** `GATE_2C_6_ACCEPTED_WITH_LIMITATIONS` — limitations L-01–L-08 retained in `PHASE2_KNOWN_LIMITATIONS.md` / final report.
+
+### WP 2C.6.9 remediation rows
+
+| ID | Topic | Disposition |
+| :--- | :--- | :--- |
+| L-01 | Durable audit | **CLOSED WITH EVIDENCE** — ADR-029 + `PgAuditSink` + Ubuntu 3/3 |
+| L-02 | ADR-027 | **CLOSED WITH EVIDENCE** — Accepted with Conditions; no confirm RPC |
+| L-03 | TCP kill / session terminate | **RISK-ACCEPTED** — ADR-030 Option B; request-level enforcement; keep-alive same-socket 401 (`t_l03_keepalive_same_socket_revoked_denied`); TCP kill **not** implemented |
+| L-04 | Partition tooling | **CLOSED WITH EVIDENCE** — WP9C 2/2 Ubuntu |
+| L-05 | Full workspace | **PARTIALLY CLOSED** — Windows `cargo test --workspace` EXIT 0 (164/0/71); Ubuntu re-run **blocked** (WSL hung). See `GATE_2C_6_10_B_FULL_WORKSPACE_VALIDATION_REPORT.md` |
+
+### WP 2C.6.10 disposition (2026-12-08)
+
+| Workstream | Verdict | Notes |
+| :--- | :--- | :--- |
+| A — L-03 | `WP_2C_6_10_A_ACCEPTED_WITH_LIMITATIONS` | ADR-030 Option B; L-03 **RISK-ACCEPTED** |
+| B — L-05 | `WP_2C_6_10_B_ACCEPTED_WITH_LIMITATIONS` | Windows WS complete; Ubuntu blocked |
+| Package | **`WP_2C_6_10_ACCEPTED_WITH_LIMITATIONS`** | Gate 2C.6 remains accepted with limitations; no Phase 3 |

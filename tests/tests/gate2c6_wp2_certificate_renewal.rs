@@ -1,4 +1,4 @@
-//! Gate 2C.6 WP 2C.6.2 — production certificate renewal with real rustls mTLS + real etcd.
+//! Gate 2C.6 WP 2C.6.2 â€” production certificate renewal with real rustls mTLS + real etcd.
 
 #![allow(
     clippy::expect_used,
@@ -11,6 +11,7 @@
     clippy::many_single_char_names
 )]
 
+use async_trait::async_trait;
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -41,8 +42,9 @@ struct RecordingAudit {
     events: std::sync::Mutex<Vec<AuditEvent>>,
 }
 
+#[async_trait]
 impl AuditSink for RecordingAudit {
-    fn record(&self, event: &AuditEvent) -> Result<()> {
+    async fn record(&self, event: &AuditEvent) -> Result<()> {
         if let Ok(mut g) = self.events.lock() {
             g.push(event.clone());
         }

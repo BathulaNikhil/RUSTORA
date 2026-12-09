@@ -45,8 +45,9 @@ struct RecordingAudit {
     fail: Mutex<bool>,
 }
 
+#[async_trait]
 impl AuditSink for RecordingAudit {
-    fn record(&self, event: &AuditEvent) -> Result<()> {
+    async fn record(&self, event: &AuditEvent) -> Result<()> {
         if *self.fail.lock().unwrap() {
             return Err(RustoraError::unavailable("audit sink unavailable"));
         }

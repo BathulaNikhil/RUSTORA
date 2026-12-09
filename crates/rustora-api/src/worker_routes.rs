@@ -241,6 +241,7 @@ async fn handle_register_stub(
         WorkerSelfOperation::Register,
         "register",
     )
+    .await
 }
 
 async fn handle_heartbeat_stub(
@@ -259,6 +260,7 @@ async fn handle_heartbeat_stub(
         WorkerSelfOperation::Heartbeat,
         "heartbeat",
     )
+    .await
 }
 
 async fn handle_list_workloads_stub(
@@ -277,6 +279,7 @@ async fn handle_list_workloads_stub(
         WorkerSelfOperation::ListWorkloads,
         "list_workloads",
     )
+    .await
 }
 
 async fn handle_watch_workloads_stub(
@@ -295,6 +298,7 @@ async fn handle_watch_workloads_stub(
         WorkerSelfOperation::WatchWorkloads,
         "watch_workloads",
     )
+    .await
 }
 
 async fn handle_workload_status_stub(
@@ -314,10 +318,11 @@ async fn handle_workload_status_stub(
         WorkerSelfOperation::UpdateWorkloadStatus,
         "update_workload_status",
     )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
-fn not_implemented_after_authz(
+async fn not_implemented_after_authz(
     state: &ApiState,
     headers: &HeaderMap,
     method: &str,
@@ -347,7 +352,9 @@ fn not_implemented_after_authz(
         operation.action(),
         path_node_name,
         route_op,
-    ) {
+    )
+    .await
+    {
         return error_response(state, method, route, started, request_id, &err);
     }
 
@@ -355,7 +362,7 @@ fn not_implemented_after_authz(
     error_response(state, method, route, started, request_id, &err)
 }
 
-fn record_worker_route_unimplemented_audit(
+async fn record_worker_route_unimplemented_audit(
     state: &ApiState,
     request_id: &str,
     principal: &rustora_security::Principal,
@@ -382,5 +389,5 @@ fn record_worker_route_unimplemented_audit(
     .with_reason(format!(
         "worker_route_response:unimplemented op={route_op} http=501"
     ));
-    state.audit_sink.record(&event)
+    state.audit_sink.record(&event).await
 }

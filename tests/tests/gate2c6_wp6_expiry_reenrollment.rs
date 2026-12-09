@@ -1,4 +1,4 @@
-//! Gate 2C.6 WP 2C.6.6 — certificate expiry, bootstrap re-enrollment, and credential recovery.
+//! Gate 2C.6 WP 2C.6.6 â€” certificate expiry, bootstrap re-enrollment, and credential recovery.
 //!
 //! Real etcd 3.5.x, real rustls mTLS, and real filesystem credential inspection.
 
@@ -13,6 +13,7 @@
     clippy::many_single_char_names
 )]
 
+use async_trait::async_trait;
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -45,8 +46,9 @@ struct RecordingAudit {
     events: std::sync::Mutex<Vec<AuditEvent>>,
 }
 
+#[async_trait]
 impl AuditSink for RecordingAudit {
-    fn record(&self, event: &AuditEvent) -> Result<()> {
+    async fn record(&self, event: &AuditEvent) -> Result<()> {
         if let Ok(mut g) = self.events.lock() {
             g.push(event.clone());
         }

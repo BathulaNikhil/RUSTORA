@@ -13,6 +13,7 @@
     clippy::many_single_char_names
 )]
 
+use async_trait::async_trait;
 mod common;
 
 use std::sync::{Arc, Mutex};
@@ -50,8 +51,9 @@ impl ToggleAuditSink {
     }
 }
 
+#[async_trait]
 impl AuditSink for ToggleAuditSink {
-    fn record(&self, event: &AuditEvent) -> Result<()> {
+    async fn record(&self, event: &AuditEvent) -> Result<()> {
         if let Ok(g) = self.fail.lock()
             && *g
         {

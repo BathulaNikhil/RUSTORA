@@ -33,8 +33,10 @@ Baseline Phase 0 decisions (`ADR-001` through `ADR-012`) live in `docs/architect
 | [ADR-024](ADR-024-cri-containerd-integration-and-linux-host-telemetry.md) | CRI (`containerd`) runtime integration & Linux host telemetry | Accepted (Phase 2 — Gate 2A) | `ADR-024-cri-containerd-integration-and-linux-host-telemetry.md` |
 | [ADR-025](ADR-025-gate-2c5-worker-mtls-authn-authz-decision-lock.md) | Gate 2C.5 worker mTLS authentication & authorization decision lock | Accepted (Phase 2 — Gate 2C.5 WP0) | `ADR-025-gate-2c5-worker-mtls-authn-authz-decision-lock.md` |
 | [ADR-026](ADR-026-gate-2c6-certificate-lifecycle-decision-lock.md) | Gate 2C.6 certificate lifecycle decision lock (renew/rotate/revoke/cache) | **Proposed** (Phase 2 — Gate 2C.6 WP 2C.6.1) | `ADR-026-gate-2c6-certificate-lifecycle-decision-lock.md` |
-| [ADR-027](ADR-027-rotation-confirmation-timer-only.md) | Gate 2C.6.3 rotation confirmation: timer-only grace end (`UD-2C6-04`) | **Proposed** (Phase 2 — Gate 2C.6 WP 2C.6.3) | `ADR-027-rotation-confirmation-timer-only.md` |
+| [ADR-027](ADR-027-rotation-confirmation-timer-only.md) | Gate 2C.6.3 rotation confirmation: timer-only grace end (`UD-2C6-04`) | **Accepted with Conditions** (Phase 2 — WP 2C.6.9-B) | `ADR-027-rotation-confirmation-timer-only.md` |
 | [ADR-028](ADR-028-certificate-revocation-schema-and-authorization.md) | Gate 2C.6.4 revocation schema, RBAC, emergency, API lock | **Accepted with Conditions** (Phase 2 — WP 2C.6.4 implemented: `WP_2C_6_4_ACCEPTED_WITH_LIMITATIONS`) | `ADR-028-certificate-revocation-schema-and-authorization.md` |
+| [ADR-029](ADR-029-durable-security-audit-postgresql.md) | Durable security audit persistence (PostgreSQL; closes `UD-2C6-05`) | **Accepted with Conditions** (Phase 2 — WP 2C.6.9-A) | `ADR-029-durable-security-audit-postgresql.md` |
+| [ADR-030](ADR-030-revoked-session-connection-termination.md) | Revoked session connection termination policy (L-03) | **Accepted with Conditions** (Phase 2 — WP 2C.6.10-A; Option B) | `ADR-030-revoked-session-connection-termination.md` |
 
 ## ADR Policy
 

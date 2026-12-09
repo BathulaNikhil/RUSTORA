@@ -1,8 +1,0 @@
-    Checking tracing-subscriber v0.3.23
-    Checking tracing-opentelemetry v0.34.0
-    Checking rustora-observability v0.1.0 (/root/rustora-linux-work/crates/rustora-observability)
-    Checking rustora-events v0.1.0 (/root/rustora-linux-work/crates/rustora-events)
-    Checking rustora-state v0.1.0 (/root/rustora-linux-work/crates/rustora-state)
-    Checking rustora-api v0.1.0 (/root/rustora-linux-work/crates/rustora-api)
-    Checking rustora-integration-tests v0.1.0 (/root/rustora-linux-work/tests)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.24s

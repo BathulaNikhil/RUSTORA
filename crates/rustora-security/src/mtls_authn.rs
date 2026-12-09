@@ -237,12 +237,14 @@ impl ClientCertAuthenticator {
             let err = RustoraError::unauthenticated(
                 "worker authentication requires a verified TLS peer certificate",
             );
-            return self.deny(
-                request_id,
-                unauthenticated_principal(),
-                "missing_peer_certificate",
-                &err,
-            );
+            return self
+                .deny(
+                    request_id,
+                    unauthenticated_principal(),
+                    "missing_peer_certificate",
+                    &err,
+                )
+                .await;
         };
 
         let verified = match verify_node_certificate_der(
@@ -256,7 +258,9 @@ impl ClientCertAuthenticator {
             Err(err) => {
                 let reason = profile_deny_reason(&err);
                 let err = map_profile_error(err);
-                return self.deny(request_id, unauthenticated_principal(), reason, &err);
+                return self
+                    .deny(request_id, unauthenticated_principal(), reason, &err)
+                    .await;
             }
         };
 
@@ -265,17 +269,21 @@ impl ClientCertAuthenticator {
         match self.revocation.status(&verified.serial_hex).await {
             Ok(RevocationStatus::Revoked) => {
                 let err = RustoraError::unauthenticated("worker client certificate is revoked");
-                return self.deny(request_id, provisional.clone(), "certificate_revoked", &err);
+                return self
+                    .deny(request_id, provisional.clone(), "certificate_revoked", &err)
+                    .await;
             }
             Ok(RevocationStatus::NotRevoked) => {}
             Err(err) => {
                 let err = map_infra_error(&err, "revocation lookup unavailable");
-                return self.deny(
-                    request_id,
-                    provisional.clone(),
-                    "revocation_status_unavailable",
-                    &err,
-                );
+                return self
+                    .deny(
+                        request_id,
+                        provisional.clone(),
+                        "revocation_status_unavailable",
+                        &err,
+                    )
+                    .await;
             }
         }
 
@@ -288,31 +296,37 @@ impl ClientCertAuthenticator {
             Ok(None) => {
                 let err =
                     RustoraError::unauthenticated("worker client certificate is not registered");
-                return self.deny(
-                    request_id,
-                    provisional.clone(),
-                    "unknown_certificate_serial",
-                    &err,
-                );
+                return self
+                    .deny(
+                        request_id,
+                        provisional.clone(),
+                        "unknown_certificate_serial",
+                        &err,
+                    )
+                    .await;
             }
             Err(err) => {
                 let err = map_infra_error(&err, "certificate directory lookup unavailable");
-                return self.deny(
-                    request_id,
-                    provisional.clone(),
-                    "certificate_directory_unavailable",
-                    &err,
-                );
+                return self
+                    .deny(
+                        request_id,
+                        provisional.clone(),
+                        "certificate_directory_unavailable",
+                        &err,
+                    )
+                    .await;
             }
         };
 
         if let Err(err) = assert_issued_matches_verified(&issued, &verified) {
-            return self.deny(
-                request_id,
-                provisional.clone(),
-                "certificate_directory_mismatch",
-                &err,
-            );
+            return self
+                .deny(
+                    request_id,
+                    provisional.clone(),
+                    "certificate_directory_mismatch",
+                    &err,
+                )
+                .await;
         }
 
         let enrollment = match self.directory.get_enrollment(issued.enrollment_id).await {
@@ -321,26 +335,32 @@ impl ClientCertAuthenticator {
                 let err = RustoraError::unauthenticated(
                     "worker enrollment record is missing for issued certificate",
                 );
-                return self.deny(request_id, provisional.clone(), "enrollment_missing", &err);
+                return self
+                    .deny(request_id, provisional.clone(), "enrollment_missing", &err)
+                    .await;
             }
             Err(err) => {
                 let err = map_infra_error(&err, "enrollment lookup unavailable");
-                return self.deny(
-                    request_id,
-                    provisional.clone(),
-                    "enrollment_directory_unavailable",
-                    &err,
-                );
+                return self
+                    .deny(
+                        request_id,
+                        provisional.clone(),
+                        "enrollment_directory_unavailable",
+                        &err,
+                    )
+                    .await;
             }
         };
 
         if let Err(err) = assert_enrollment_eligible(&enrollment, &issued, &verified, now_unix) {
-            return self.deny(
-                request_id,
-                provisional.clone(),
-                "enrollment_not_eligible",
-                &err,
-            );
+            return self
+                .deny(
+                    request_id,
+                    provisional.clone(),
+                    "enrollment_not_eligible",
+                    &err,
+                )
+                .await;
         }
 
         let session = AuthenticatedNodeSession {
@@ -362,12 +382,13 @@ impl ClientCertAuthenticator {
                 "worker_mtls_authenticated serial={} enrollment={}",
                 session.serial_hex, session.enrollment_id
             ),
-        )?;
+        )
+        .await?;
 
         Ok(session)
     }
 
-    fn deny(
+    async fn deny(
         &self,
         request_id: &str,
         principal: Principal,
@@ -379,11 +400,12 @@ impl ClientCertAuthenticator {
             principal,
             AuditOutcome::Denied,
             format!("worker_mtls_denied:{reason_code}"),
-        )?;
+        )
+        .await?;
         Err(sanitize_auth_error(err))
     }
 
-    fn record_audit(
+    async fn record_audit(
         &self,
         request_id: &str,
         principal: Principal,
@@ -406,7 +428,7 @@ impl ClientCertAuthenticator {
         .with_source_component("mtls_authn")
         .with_reason(reason);
         // Fail closed: audit sink errors deny authentication.
-        self.audit_sink.record(&event)
+        self.audit_sink.record(&event).await
     }
 }
 
@@ -605,8 +627,9 @@ mod tests {
         fail: Mutex<bool>,
     }
 
+    #[async_trait]
     impl AuditSink for MemAudit {
-        fn record(&self, event: &AuditEvent) -> Result<()> {
+        async fn record(&self, event: &AuditEvent) -> Result<()> {
             if *self.fail.lock().unwrap() {
                 return Err(RustoraError::unavailable("audit down"));
             }

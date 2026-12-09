@@ -1,4 +1,4 @@
-//! Gate 2C.6 WP 2C.6.4 — admin certificate revocation (real etcd + rustls + OIDC/RBAC).
+//! Gate 2C.6 WP 2C.6.4 â€” admin certificate revocation (real etcd + rustls + OIDC/RBAC).
 
 #![allow(
     clippy::expect_used,
@@ -10,6 +10,7 @@
     clippy::format_push_string
 )]
 
+use async_trait::async_trait;
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -41,8 +42,9 @@ struct RecordingAudit {
     events: std::sync::Mutex<Vec<AuditEvent>>,
 }
 
+#[async_trait]
 impl AuditSink for RecordingAudit {
-    fn record(&self, event: &AuditEvent) -> Result<()> {
+    async fn record(&self, event: &AuditEvent) -> Result<()> {
         if let Ok(mut g) = self.events.lock() {
             g.push(event.clone());
         }

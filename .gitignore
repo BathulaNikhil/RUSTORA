@@ -38,5 +38,24 @@ sbom*.json
 
 # Local verification tooling (downloaded etcd binaries, WSL probe leftovers)
 .tools/
-tmp-g2c4-*
-tmp-wsl*
+.tmp/
+.cargo-tmp/
+tmp-*
+
+# Local test-runtime state (etcd data dir, Postgres data, scratch)
+.etcd-data/
+*.wal
+*.db
+*.snap
+
+# Installers / large binaries (never source-controlled)
+*.exe
+*.msi
+*.zip
+*.tar.gz
+
+# Cursor/IDE runtime state (rules under .cursor/rules are kept)
+.cursor/projects/
+.cursor/terminals/
+.cursor/agent-tools/
+.cursor/*.log

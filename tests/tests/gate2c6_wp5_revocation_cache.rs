@@ -10,6 +10,7 @@
     clippy::format_push_string
 )]
 
+use async_trait::async_trait;
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -45,8 +46,9 @@ struct RecordingAudit {
     events: std::sync::Mutex<Vec<AuditEvent>>,
 }
 
+#[async_trait]
 impl AuditSink for RecordingAudit {
-    fn record(&self, event: &AuditEvent) -> Result<()> {
+    async fn record(&self, event: &AuditEvent) -> Result<()> {
         if let Ok(mut g) = self.events.lock() {
             g.push(event.clone());
         }
@@ -429,7 +431,7 @@ async fn t_cache_multi_instance_propagation() -> std::result::Result<(), Box<dyn
     assert_eq!(cache_a.status(serial).await?, RevocationStatus::Revoked);
     assert_eq!(cache_b.status(serial).await?, RevocationStatus::Revoked);
 
-    // Disconnect B: stop supervisor → degraded/stopped → point-get still denies.
+    // Disconnect B: stop supervisor â†’ degraded/stopped â†’ point-get still denies.
     cache_b.stop().await;
     assert_eq!(cache_b.state().await, RevocationCacheState::Stopped);
     assert_eq!(cache_b.status(serial).await?, RevocationStatus::Revoked);
@@ -502,7 +504,7 @@ async fn t_cache_degraded_point_get_and_fail_closed()
         RevocationStatus::NotRevoked
     );
 
-    // Stop cache → Stopped → must use point-get (still NotRevoked).
+    // Stop cache â†’ Stopped â†’ must use point-get (still NotRevoked).
     h.cache.stop().await;
     assert_eq!(h.cache.state().await, RevocationCacheState::Stopped);
     assert_eq!(
@@ -527,5 +529,78 @@ async fn t_cache_degraded_point_get_and_fail_closed()
     let body = h.metrics.render_text()?;
     assert!(body.contains("rustora_revocation_cache_state"));
     assert!(!body.contains(&worker.serial_hex));
+    Ok(())
+}
+
+/// ADR-030 / L-03 Option B: same keep-alive TLS socket must deny the *next* protected
+/// request after revoke. Does **not** assert forced TCP teardown.
+#[tokio::test]
+#[ignore = "requires live etcd server; run with -- --include-ignored"]
+async fn t_l03_keepalive_same_socket_revoked_denied()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("l03-ka").await?;
+    let worker = seed_worker(&h, "l03-ka-worker").await?;
+    let live = spawn_server(&h).await?;
+    let cert = live.dir.path().join("w.pem");
+    let key = live.dir.path().join("w.key");
+    std::fs::write(&cert, &worker.leaf_pem)?;
+    std::fs::write(&key, &worker.leaf_key_pem)?;
+    let connector = TlsConnector::from(worker_connector(&live.server_ca_path, &cert, &key)?);
+
+    let tcp = TcpStream::connect(live.addr).await?;
+    let mut tls = connector
+        .connect(rustls::pki_types::ServerName::try_from("localhost")?, tcp)
+        .await?;
+
+    let path = "/api/v1alpha1/nodes/l03-ka-worker/credentials";
+    let req1 = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n");
+    tls.write_all(req1.as_bytes()).await?;
+    let mut buf = vec![0u8; 16384];
+    let n = tls.read(&mut buf).await?;
+    let r1 = String::from_utf8_lossy(&buf[..n]).into_owned();
+    let status1 = r1
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    assert_eq!(status1, 200, "{r1}");
+
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "schemaVersion": 2,
+        "serialHex": worker.serial_hex,
+        "nodeName": "l03-ka-worker",
+        "nodeUid": worker.identity.node_uid(),
+        "enrollmentId": Uuid::new_v4(),
+        "issuerSerialHex": h.ca.issuing_ca_metadata().serial_hex,
+        "spkiSha256Hex": "cd".repeat(32),
+        "revokedAtUnix": auth_now_unix(),
+        "revokedBy": "admin@rustora.io",
+        "revokedByKind": "human_oidc",
+        "reasonCode": "Compromised",
+        "source": "admin_api",
+        "operationId": "l03-ka-op-123456"
+    }))?;
+    put_revocation(&h, &worker.serial_hex, payload).await?;
+    wait_cache_has(&h, &worker.serial_hex).await?;
+
+    let req2 = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    tls.write_all(req2.as_bytes()).await?;
+    let mut rest = Vec::new();
+    tls.read_to_end(&mut rest).await?;
+    let r2 = String::from_utf8_lossy(&rest).into_owned();
+    let status2 = r2
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    assert_eq!(
+        status2, 401,
+        "same keep-alive connection must deny after revoke: {r2}"
+    );
+
+    let _ = live.shutdown.send(());
+    h.cache.stop().await;
     Ok(())
 }
