@@ -7,6 +7,8 @@ info:
     Canonical REST contract for RUSTORA Phase 1 Control Plane implementation (ADR-014, ADR-019, ADR-020).
     All resource endpoints require valid OIDC JWT authentication and deny-by-default RBAC authorization.
     Kubernetes-compatible APIs remain excluded until UD-01 freezes the target release and conformance suites pass.
+    Phase 3 native catalog contracts use `*.rustora.io` groups. WP-P3-04 mounts typed Workload CRUD/status/watch and operator NodeWorkload read/watch/status. WP-P3-06 mounts typed ReplicaSet CRUD/status/watch. WP-P3-07 through WP-P3-12 mount Deployment, Job, CronJob, DaemonSet, StatefulSet, and ConfigMap typed handlers. Secret APIs remain deferred by ADR-036.
+    Worker register/heartbeat are Gate 2D HTTPS+mTLS handlers. Worker workload list/watch/status remain HTTP 501 until Gate 2F. Operator Node list/get return the authoritative Node envelope.
 servers:
   - url: http://127.0.0.1:8080
     description: Local control-plane HTTP/TLS listener
@@ -222,6 +224,8 @@ paths:
           $ref: "#/components/responses/UnauthorizedError"
         "403":
           $ref: "#/components/responses/ForbiddenError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
   /api/v1alpha1/resources/{resource}:
     post:
       operationId: createClusterResource
@@ -368,6 +372,8 @@ paths:
           $ref: "#/components/responses/UnauthorizedError"
         "403":
           $ref: "#/components/responses/ForbiddenError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
   /api/v1alpha1/enrollments/tokens:
     post:
       operationId: createEnrollmentToken
@@ -545,41 +551,87 @@ paths:
   /api/v1alpha1/nodes:
     get:
       operationId: listNodes
-      summary: List all registered worker nodes and their lifecycle status
+      summary: List registered worker nodes from the authoritative Node envelope
+      description: >
+        Gate 2D operator read. Requires OIDC JWT and deny-by-default RBAC on
+        `nodes.rustora.io/nodes`. Workers are denied. Pagination uses `limit` and `continueToken`.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: continueToken
+          in: query
+          schema:
+            type: string
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
       responses:
         "200":
-          description: Registered nodes with authoritative list resourceVersion
+          description: Paginated authoritative Node list
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ResourceListResponse"
+                $ref: "#/components/schemas/NodeListResponse"
+              examples:
+                pending:
+                  value:
+                    resourceVersion: 42
+                    items:
+                      - apiVersion: nodes.rustora.io/v1alpha1
+                        kind: Node
+                        metadata:
+                          name: worker-01
+                        spec:
+                          nodeUid: 00000000-0000-4000-8000-000000000001
+                          unschedulable: false
+                        status:
+                          phase: Pending
+                          heartbeatLive: true
+        "400":
+          $ref: "#/components/responses/BadRequestError"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
           $ref: "#/components/responses/ForbiddenError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
   /api/v1alpha1/nodes/{name}:
     get:
       operationId: getNode
-      summary: Get authoritative node record, capacity, allocatable, and conditions
+      summary: Get the authoritative Node envelope for one registered worker
       parameters:
         - $ref: "#/components/parameters/NameParam"
       responses:
         "200":
-          description: Authoritative node envelope
+          description: Authoritative Node envelope. Private keys and certificate PEMs are never returned.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ResourceEnvelopeOutput"
+                $ref: "#/components/schemas/Node"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
           $ref: "#/components/responses/ForbiddenError"
         "404":
           $ref: "#/components/responses/NotFoundError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
   /api/v1alpha1/nodes/{name}/register:
     put:
       operationId: registerNode
-      summary: Idempotently register or reconnect an mTLS-authenticated worker node
+      summary: Register or reconnect an mTLS-authenticated worker node
+      description: >
+        First registration returns 201. Same name and UID reconnect returns 200.
+        Body `nodeUid` must match the authenticated certificate UID (mismatch is 403).
+        A stored Node bound to a different UID is 409.
       security:
         - mtlsClientCert: []
       parameters:
@@ -592,21 +644,34 @@ paths:
               $ref: "#/components/schemas/NodeRegistrationInput"
       responses:
         "200":
-          description: Node registered or updated
+          description: Same-identity reconnect updated the existing Node
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ResourceEnvelopeOutput"
+                $ref: "#/components/schemas/Node"
+        "201":
+          description: First registration created a Pending Node
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
         "400":
           $ref: "#/components/responses/BadRequestError"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
           $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
   /api/v1alpha1/nodes/{name}/heartbeat:
     post:
       operationId: submitNodeHeartbeat
-      summary: Submit periodic worker heartbeat, conditions, capacity, and runtime status over mTLS
+      summary: Submit a periodic worker heartbeat over mTLS
+      description: >
+        Server receive time is authoritative. Worker timestamps are not accepted.
+        A fresh heartbeat never sets Ready. Stale nodes recover to Pending, not Ready.
       security:
         - mtlsClientCert: []
       parameters:
@@ -619,7 +684,7 @@ paths:
               $ref: "#/components/schemas/NodeHeartbeatInput"
       responses:
         "200":
-          description: Heartbeat accepted and node status reconciled
+          description: Heartbeat accepted
           content:
             application/json:
               schema:
@@ -632,6 +697,10 @@ paths:
           $ref: "#/components/responses/ForbiddenError"
         "404":
           $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
   /api/v1alpha1/nodes/{name}/credentials:
     get:
       operationId: getNodeCredentials
@@ -742,26 +811,29 @@ paths:
   /api/v1alpha1/nodes/{name}/workloads:
     get:
       operationId: listNodeWorkloads
-      summary: List desired container/pod workloads assigned to the authenticated worker node
+      summary: List assigned NodeWorkload objects for the authenticated worker node
+      description: >
+        ADR-025 worker path. Serves assigned NodeWorkload objects, not the user Workload catalog.
+        Runtime currently returns HTTP 501 after successful mTLS authentication and authorization.
+        Unauthenticated callers receive 401, never 501.
       security:
         - mtlsClientCert: []
       parameters:
         - $ref: "#/components/parameters/NameParam"
       responses:
-        "200":
-          description: Assigned workloads and authoritative list resourceVersion
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ResourceListResponse"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
           $ref: "#/components/responses/ForbiddenError"
+        "501":
+          $ref: "#/components/responses/NotImplementedError"
   /api/v1alpha1/nodes/{name}/workloads/watch:
     get:
       operationId: watchNodeWorkloads
-      summary: Stream compaction-aware SSE workload assignment events for the authenticated worker node
+      summary: Worker NodeWorkload watch remains unimplemented
+      description: >
+        ADR-037 forbids a long-lived worker watch until the approved bound is implemented.
+        Runtime currently returns HTTP 501 after successful mTLS authentication and authorization.
       security:
         - mtlsClientCert: []
       parameters:
@@ -773,16 +845,12 @@ paths:
             type: integer
             format: int64
       responses:
-        "200":
-          description: text/event-stream of WatchEvent JSON payloads
-          content:
-            text/event-stream:
-              schema:
-                type: string
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
           $ref: "#/components/responses/ForbiddenError"
+        "501":
+          $ref: "#/components/responses/NotImplementedError"
   /api/v1alpha1/nodes/{name}/workloads/{namespace}/{workloadName}/status:
     put:
       operationId: reportNodeWorkloadStatus
@@ -804,12 +872,124 @@ paths:
             schema:
               $ref: "#/components/schemas/NodeWorkloadStatusInput"
       responses:
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "501":
+          $ref: "#/components/responses/NotImplementedError"
+  /api/v1alpha1/namespaces/{namespace}/workloads:
+    get:
+      operationId: listNativeWorkloads
+      summary: List typed Workload objects
+      description: >
+        Live WP-P3-04 handler. Requires OIDC JWT and deny-by-default RBAC.
+        Generic `/resources/workloads` is rejected with typed API required.
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: continueToken
+          in: query
+          schema:
+            type: string
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
         "200":
-          description: Workload status recorded in etcd
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ResourceEnvelopeOutput"
+          description: Paginated Workload list
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    post:
+      operationId: createNativeWorkload
+      summary: Create a typed Workload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkloadCreateRequest"
+      responses:
+        "201":
+          description: Workload created
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/workloads/watch:
+    get:
+      operationId: watchNativeWorkloads
+      summary: Watch typed Workload objects
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Server-sent Workload watch stream
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/workloads/{name}:
+    get:
+      operationId: getNativeWorkload
+      summary: Get a typed Workload
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: Workload object
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    put:
+      operationId: updateNativeWorkload
+      summary: Typed Workload update contract; status is not writable here
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkloadUpdateRequest"
+      responses:
+        "200":
+          description: Workload updated
         "400":
           $ref: "#/components/responses/BadRequestError"
         "401":
@@ -820,6 +1000,1504 @@ paths:
           $ref: "#/components/responses/NotFoundError"
         "409":
           $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    delete:
+      operationId: deleteNativeWorkload
+      summary: Delete a typed Workload with required resourceVersion
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+        - name: resourceVersion
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Workload deleted or marked deleting when finalizers remain
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/workloads/{name}/status:
+    put:
+      operationId: updateNativeWorkloadStatus
+      summary: Update Workload status without mutating spec or generation
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkloadStatusUpdateRequest"
+      responses:
+        "200":
+          description: Workload status updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/nodeworkloads:
+    get:
+      operationId: listNativeNodeWorkloads
+      summary: List typed NodeWorkload assignment objects
+      description: >
+        Operator assignment catalog. Distinct from ADR-025 worker paths and from user Workload.
+        Requires OIDC JWT and deny-by-default RBAC. Live WP-P3-04 read handler.
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+      responses:
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "200":
+          description: Paginated NodeWorkload list
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    post:
+      operationId: createNativeNodeWorkload
+      summary: Operator NodeWorkload create remains unimplemented; assignment writes stay controller-owned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NodeWorkloadCreateRequest"
+      responses:
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "501":
+          $ref: "#/components/responses/NotImplementedError"
+  /api/v1alpha1/namespaces/{namespace}/nodeworkloads/{name}:
+    get:
+      operationId: getNativeNodeWorkload
+      summary: Get a typed NodeWorkload assignment object
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: NodeWorkload object
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    put:
+      operationId: updateNativeNodeWorkload
+      summary: Typed NodeWorkload update contract; status is not writable here
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NodeWorkloadUpdateRequest"
+      responses:
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "501":
+          $ref: "#/components/responses/NotImplementedError"
+    delete:
+      operationId: deleteNativeNodeWorkload
+      summary: Typed NodeWorkload delete contract; handler not mounted in WP-P3-02
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+        - name: resourceVersion
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "501":
+          $ref: "#/components/responses/NotImplementedError"
+  /api/v1alpha1/namespaces/{namespace}/nodeworkloads/{name}/status:
+    put:
+      operationId: updateNativeNodeWorkloadStatus
+      summary: Update NodeWorkload status without mutating spec or generation
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NodeWorkloadStatusUpdateRequest"
+      responses:
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "200":
+          description: NodeWorkload status updated
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/nodeworkloads/watch:
+    get:
+      operationId: watchNativeNodeWorkloads
+      summary: Watch typed NodeWorkload objects
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Server-sent NodeWorkload watch stream
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/configmaps:
+    get:
+      operationId: listNativeConfigMaps
+      summary: List typed ConfigMap objects
+      description: >
+        Live Phase 3 handler. Requires OIDC JWT and deny-by-default RBAC.
+        Generic `/resources/configmaps` is rejected with typed API required.
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: continueToken
+          in: query
+          schema:
+            type: string
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Paginated ConfigMap list
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    post:
+      operationId: createNativeConfigMap
+      summary: Create a typed ConfigMap
+      description: Status is not writable on the main resource path. Live container execution is not claimed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectCreateRequest"
+      responses:
+        "201":
+          description: ConfigMap created
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/configmaps/watch:
+    get:
+      operationId: watchNativeConfigMaps
+      summary: Watch typed ConfigMap objects
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Server-sent ConfigMap watch stream
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/configmaps/{name}:
+    get:
+      operationId: getNativeConfigMap
+      summary: Get a typed ConfigMap
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: ConfigMap object
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    put:
+      operationId: updateNativeConfigMap
+      summary: Update a typed ConfigMap; status is not writable here
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectUpdateRequest"
+      responses:
+        "200":
+          description: ConfigMap updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    delete:
+      operationId: deleteNativeConfigMap
+      summary: Delete a typed ConfigMap with required resourceVersion
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+        - name: resourceVersion
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: ConfigMap deleted or marked deleting when finalizers remain
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/configmaps/{name}/status:
+    put:
+      operationId: updateNativeConfigMapStatus
+      summary: Update ConfigMap status without mutating spec or generation
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogStatusUpdateRequest"
+      responses:
+        "200":
+          description: ConfigMap status updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/replicasets:
+    get:
+      operationId: listNativeReplicaSets
+      summary: List typed ReplicaSet objects
+      description: >
+        Live WP-P3-06 handler. Requires OIDC JWT and deny-by-default RBAC.
+        Generic `/resources/replicasets` is rejected with typed API required.
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: continueToken
+          in: query
+          schema:
+            type: string
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Paginated ReplicaSet list
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    post:
+      operationId: createNativeReplicaSet
+      summary: Create a typed ReplicaSet
+      description: Status is not writable on the main resource path. Replica counts are child-object lifecycle counts, not CRI readiness.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectCreateRequest"
+      responses:
+        "201":
+          description: ReplicaSet created
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/replicasets/watch:
+    get:
+      operationId: watchNativeReplicaSets
+      summary: Watch typed ReplicaSet objects
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Server-sent ReplicaSet watch stream
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/replicasets/{name}:
+    get:
+      operationId: getNativeReplicaSet
+      summary: Get a typed ReplicaSet
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: ReplicaSet object
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    put:
+      operationId: updateNativeReplicaSet
+      summary: Typed ReplicaSet update contract; status is not writable here
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectUpdateRequest"
+      responses:
+        "200":
+          description: ReplicaSet updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    delete:
+      operationId: deleteNativeReplicaSet
+      summary: Delete a typed ReplicaSet with required resourceVersion
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+        - name: resourceVersion
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: ReplicaSet deleted or marked deleting when finalizers remain
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/replicasets/{name}/status:
+    put:
+      operationId: updateNativeReplicaSetStatus
+      summary: Update ReplicaSet status without mutating spec or generation
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogStatusUpdateRequest"
+      responses:
+        "200":
+          description: ReplicaSet status updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/deployments:
+    get:
+      operationId: listNativeDeployments
+      summary: List typed Deployment objects
+      description: >
+        Live WP-P3-07 handler. Requires OIDC JWT and deny-by-default RBAC.
+        Generic `/resources/deployments` is rejected with typed API required.
+        Replica and availability counts are child-object lifecycle counts, not CRI readiness.
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: continueToken
+          in: query
+          schema:
+            type: string
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Paginated Deployment list
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    post:
+      operationId: createNativeDeployment
+      summary: Create a typed Deployment
+      description: Status is not writable on the main resource path. Live container replacement is not claimed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectCreateRequest"
+      responses:
+        "201":
+          description: Deployment created
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/deployments/watch:
+    get:
+      operationId: watchNativeDeployments
+      summary: Watch typed Deployment objects
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Server-sent Deployment watch stream
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/deployments/{name}:
+    get:
+      operationId: getNativeDeployment
+      summary: Get a typed Deployment
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: Deployment object
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    put:
+      operationId: updateNativeDeployment
+      summary: Typed Deployment update; status is not writable here
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectUpdateRequest"
+      responses:
+        "200":
+          description: Deployment updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    delete:
+      operationId: deleteNativeDeployment
+      summary: Delete a typed Deployment with required resourceVersion
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+        - name: resourceVersion
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Deployment deleted or marked deleting when finalizers remain
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/deployments/{name}/status:
+    put:
+      operationId: updateNativeDeploymentStatus
+      summary: Update Deployment status without mutating spec or generation
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogStatusUpdateRequest"
+      responses:
+        "200":
+          description: Deployment status updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/statefulsets:
+    get:
+      operationId: listNativeStatefulSets
+      summary: List typed StatefulSet objects
+      description: >
+        Live Phase 3 handler. Requires OIDC JWT and deny-by-default RBAC.
+        Generic `/resources/statefulsets` is rejected with typed API required.
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: continueToken
+          in: query
+          schema:
+            type: string
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Paginated StatefulSet list
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    post:
+      operationId: createNativeStatefulSet
+      summary: Create a typed StatefulSet
+      description: Status is not writable on the main resource path. Live container execution is not claimed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectCreateRequest"
+      responses:
+        "201":
+          description: StatefulSet created
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/statefulsets/watch:
+    get:
+      operationId: watchNativeStatefulSets
+      summary: Watch typed StatefulSet objects
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Server-sent StatefulSet watch stream
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/statefulsets/{name}:
+    get:
+      operationId: getNativeStatefulSet
+      summary: Get a typed StatefulSet
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: StatefulSet object
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    put:
+      operationId: updateNativeStatefulSet
+      summary: Update a typed StatefulSet; status is not writable here
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectUpdateRequest"
+      responses:
+        "200":
+          description: StatefulSet updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    delete:
+      operationId: deleteNativeStatefulSet
+      summary: Delete a typed StatefulSet with required resourceVersion
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+        - name: resourceVersion
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: StatefulSet deleted or marked deleting when finalizers remain
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/statefulsets/{name}/status:
+    put:
+      operationId: updateNativeStatefulSetStatus
+      summary: Update StatefulSet status without mutating spec or generation
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogStatusUpdateRequest"
+      responses:
+        "200":
+          description: StatefulSet status updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/daemonsets:
+    get:
+      operationId: listNativeDaemonSets
+      summary: List typed DaemonSet objects
+      description: >
+        Live Phase 3 handler. Requires OIDC JWT and deny-by-default RBAC.
+        Generic `/resources/daemonsets` is rejected with typed API required.
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: continueToken
+          in: query
+          schema:
+            type: string
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Paginated DaemonSet list
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    post:
+      operationId: createNativeDaemonSet
+      summary: Create a typed DaemonSet
+      description: Status is not writable on the main resource path. Live container execution is not claimed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectCreateRequest"
+      responses:
+        "201":
+          description: DaemonSet created
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/daemonsets/watch:
+    get:
+      operationId: watchNativeDaemonSets
+      summary: Watch typed DaemonSet objects
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Server-sent DaemonSet watch stream
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/daemonsets/{name}:
+    get:
+      operationId: getNativeDaemonSet
+      summary: Get a typed DaemonSet
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: DaemonSet object
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    put:
+      operationId: updateNativeDaemonSet
+      summary: Update a typed DaemonSet; status is not writable here
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectUpdateRequest"
+      responses:
+        "200":
+          description: DaemonSet updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    delete:
+      operationId: deleteNativeDaemonSet
+      summary: Delete a typed DaemonSet with required resourceVersion
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+        - name: resourceVersion
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: DaemonSet deleted or marked deleting when finalizers remain
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/daemonsets/{name}/status:
+    put:
+      operationId: updateNativeDaemonSetStatus
+      summary: Update DaemonSet status without mutating spec or generation
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogStatusUpdateRequest"
+      responses:
+        "200":
+          description: DaemonSet status updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/jobs:
+    get:
+      operationId: listNativeJobs
+      summary: List typed Job objects
+      description: >
+        Live Phase 3 handler. Requires OIDC JWT and deny-by-default RBAC.
+        Generic `/resources/jobs` is rejected with typed API required.
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: continueToken
+          in: query
+          schema:
+            type: string
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Paginated Job list
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    post:
+      operationId: createNativeJob
+      summary: Create a typed Job
+      description: Status is not writable on the main resource path. Live container execution is not claimed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectCreateRequest"
+      responses:
+        "201":
+          description: Job created
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/jobs/watch:
+    get:
+      operationId: watchNativeJobs
+      summary: Watch typed Job objects
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Server-sent Job watch stream
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/jobs/{name}:
+    get:
+      operationId: getNativeJob
+      summary: Get a typed Job
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: Job object
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    put:
+      operationId: updateNativeJob
+      summary: Update a typed Job; status is not writable here
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectUpdateRequest"
+      responses:
+        "200":
+          description: Job updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    delete:
+      operationId: deleteNativeJob
+      summary: Delete a typed Job with required resourceVersion
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+        - name: resourceVersion
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Job deleted or marked deleting when finalizers remain
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/jobs/{name}/status:
+    put:
+      operationId: updateNativeJobStatus
+      summary: Update Job status without mutating spec or generation
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogStatusUpdateRequest"
+      responses:
+        "200":
+          description: Job status updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/cronjobs:
+    get:
+      operationId: listNativeCronJobs
+      summary: List typed CronJob objects
+      description: >
+        Live Phase 3 handler. Requires OIDC JWT and deny-by-default RBAC.
+        Generic `/resources/cronjobs` is rejected with typed API required.
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: continueToken
+          in: query
+          schema:
+            type: string
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Paginated CronJob list
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    post:
+      operationId: createNativeCronJob
+      summary: Create a typed CronJob
+      description: Status is not writable on the main resource path. Live container execution is not claimed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectCreateRequest"
+      responses:
+        "201":
+          description: CronJob created
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/cronjobs/watch:
+    get:
+      operationId: watchNativeCronJobs
+      summary: Watch typed CronJob objects
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - name: resourceVersion
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Server-sent CronJob watch stream
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/cronjobs/{name}:
+    get:
+      operationId: getNativeCronJob
+      summary: Get a typed CronJob
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      responses:
+        "200":
+          description: CronJob object
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    put:
+      operationId: updateNativeCronJob
+      summary: Update a typed CronJob; status is not writable here
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogObjectUpdateRequest"
+      responses:
+        "200":
+          description: CronJob updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+    delete:
+      operationId: deleteNativeCronJob
+      summary: Delete a typed CronJob with required resourceVersion
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+        - name: resourceVersion
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: CronJob deleted or marked deleting when finalizers remain
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "412":
+          $ref: "#/components/responses/FailedPreconditionError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/namespaces/{namespace}/cronjobs/{name}/status:
+    put:
+      operationId: updateNativeCronJobStatus
+      summary: Update CronJob status without mutating spec or generation
+      parameters:
+        - $ref: "#/components/parameters/NamespaceParam"
+        - $ref: "#/components/parameters/NameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogStatusUpdateRequest"
+      responses:
+        "200":
+          description: CronJob status updated
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+  /api/v1alpha1/catalog:
+    get:
+      operationId: getNativeCatalog
+      summary: Native catalog discovery contract; handler remains unimplemented
+      description: Discovery remains unverified-foundation. No Kubernetes `/api/v1` claim.
+      responses:
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "501":
+          $ref: "#/components/responses/NotImplementedError"
 components:
   securitySchemes:
     bearerAuth:
@@ -891,6 +2569,18 @@ components:
             $ref: "#/components/schemas/ApiErrorResponse"
     ServiceUnavailableError:
       description: Authoritative store or required audit sink unavailable; fail closed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+    FailedPreconditionError:
+      description: Watch resourceVersion is compacted or otherwise unusable; client must relist
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+    NotImplementedError:
+      description: Operation is authorized but not implemented; runtime returns HTTP 501
       content:
         application/json:
           schema:
@@ -1308,6 +2998,78 @@ components:
         serverTime:
           type: string
           format: date-time
+    Node:
+      type: object
+      required: [apiVersion, kind, metadata, spec]
+      properties:
+        apiVersion:
+          type: string
+          enum: [nodes.rustora.io/v1alpha1]
+        kind:
+          type: string
+          enum: [Node]
+        metadata:
+          $ref: "#/components/schemas/ObjectMeta"
+        spec:
+          type: object
+          required: [nodeUid]
+          properties:
+            nodeUid:
+              type: string
+              format: uuid
+            unschedulable:
+              type: boolean
+            enrollmentSerialHex:
+              type: string
+        status:
+          type: object
+          properties:
+            phase:
+              type: string
+              enum: [Pending, Ready, NotReady, Unknown, Revoked]
+            heartbeatLive:
+              type: boolean
+              description: Server-computed liveness. Not Ready and not a worker claim.
+            lastHeartbeatTime:
+              type: string
+              format: date-time
+            lastTransitionTime:
+              type: string
+              format: date-time
+            revokedAt:
+              type: string
+              format: date-time
+              description: Server time when the Node entered Revoked.
+            serialsOutstandingAtRevocation:
+              type: array
+              items:
+                type: string
+              description: Certificate serials that were outstanding when the Node was revoked.
+            runningContainers:
+              type: integer
+            capacity:
+              $ref: "#/components/schemas/NodeResources"
+            allocatable:
+              $ref: "#/components/schemas/NodeResources"
+            systemInfo:
+              type: object
+            conditions:
+              type: array
+              items:
+                type: object
+    NodeListResponse:
+      type: object
+      required: [resourceVersion, items]
+      properties:
+        resourceVersion:
+          type: integer
+          format: int64
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Node"
+        continueToken:
+          type: string
     NodeWorkloadStatusInput:
       type: object
       required: [observedGeneration, phase, containers]
@@ -1328,3 +3090,298 @@ components:
           type: array
           items:
             type: object
+    WorkloadSpec:
+      type: object
+      required: [containers]
+      properties:
+        containers:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/ContainerSpec"
+        restartPolicy:
+          type: string
+          enum: [Always, OnFailure, Never]
+        nodeName:
+          type: string
+          nullable: true
+    WorkloadStatus:
+      type: object
+      required: [observedGeneration, phase]
+      properties:
+        observedGeneration:
+          type: integer
+          format: int64
+          minimum: 0
+        phase:
+          type: string
+          enum: [Pending, Assigned]
+        conditions:
+          type: array
+          items:
+            type: object
+    WorkloadCreateRequest:
+      type: object
+      required: [apiVersion, kind, metadata, spec]
+      properties:
+        apiVersion:
+          type: string
+          enum: [workloads.rustora.io/v1alpha1]
+        kind:
+          type: string
+          enum: [Workload]
+        metadata:
+          $ref: "#/components/schemas/ObjectMeta"
+        spec:
+          $ref: "#/components/schemas/WorkloadSpec"
+    WorkloadUpdateRequest:
+      type: object
+      required: [apiVersion, kind, metadata, spec]
+      properties:
+        apiVersion:
+          type: string
+          enum: [workloads.rustora.io/v1alpha1]
+        kind:
+          type: string
+          enum: [Workload]
+        metadata:
+          $ref: "#/components/schemas/ObjectMeta"
+        spec:
+          $ref: "#/components/schemas/WorkloadSpec"
+    WorkloadStatusUpdateRequest:
+      type: object
+      required: [metadata, status]
+      properties:
+        metadata:
+          $ref: "#/components/schemas/ObjectMeta"
+        status:
+          $ref: "#/components/schemas/WorkloadStatus"
+    NativeCatalogEntry:
+      type: object
+      required: [group, version, kind, plural, namespaced, enabled]
+      properties:
+        group:
+          type: string
+        version:
+          type: string
+        kind:
+          type: string
+        plural:
+          type: string
+        namespaced:
+          type: boolean
+        enabled:
+          type: boolean
+
+    ObjectMeta:
+      type: object
+      required: [name, uid, resourceVersion, generation, createdAt]
+      properties:
+        name:
+          type: string
+        namespace:
+          type: string
+          nullable: true
+        uid:
+          type: string
+          format: uuid
+        resourceVersion:
+          type: integer
+          format: int64
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        annotations:
+          type: object
+          additionalProperties:
+            type: string
+        finalizers:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+        ownerReferences:
+          type: array
+          maxItems: 16
+          items:
+            $ref: "#/components/schemas/OwnerReference"
+        deletionTimestamp:
+          type: string
+          format: date-time
+          nullable: true
+    OwnerReference:
+      type: object
+      required: [apiVersion, kind, name, uid]
+      properties:
+        apiVersion:
+          type: string
+        kind:
+          type: string
+        name:
+          type: string
+        uid:
+          type: string
+          format: uuid
+        controller:
+          type: boolean
+          default: false
+        blockOwnerDeletion:
+          type: boolean
+          default: false
+    ContainerSpec:
+      type: object
+      required: [name, image]
+      properties:
+        name:
+          type: string
+        image:
+          type: string
+        command:
+          type: array
+          items:
+            type: string
+        args:
+          type: array
+          items:
+            type: string
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        workingDir:
+          type: string
+          nullable: true
+        cpuLimitMillicores:
+          type: integer
+          format: int64
+          nullable: true
+        memoryLimitBytes:
+          type: integer
+          format: int64
+          nullable: true
+    NodeWorkloadSpec:
+      type: object
+      required: [nodeName, containers]
+      properties:
+        nodeName:
+          type: string
+        containers:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/ContainerSpec"
+        restartPolicy:
+          type: string
+          enum: [Always, OnFailure, Never]
+        deleted:
+          type: boolean
+          default: false
+    NodeWorkloadCreateRequest:
+      type: object
+      required: [apiVersion, kind, metadata, spec]
+      properties:
+        apiVersion:
+          type: string
+          enum: [nodes.rustora.io/v1alpha1]
+        kind:
+          type: string
+          enum: [NodeWorkload]
+        metadata:
+          $ref: "#/components/schemas/ObjectMeta"
+        spec:
+          $ref: "#/components/schemas/NodeWorkloadSpec"
+    NodeWorkloadUpdateRequest:
+      type: object
+      required: [apiVersion, kind, metadata, spec]
+      properties:
+        apiVersion:
+          type: string
+          enum: [nodes.rustora.io/v1alpha1]
+        kind:
+          type: string
+          enum: [NodeWorkload]
+        metadata:
+          $ref: "#/components/schemas/ObjectMeta"
+        spec:
+          $ref: "#/components/schemas/NodeWorkloadSpec"
+    NodeWorkloadStatusUpdateRequest:
+      type: object
+      required: [metadata, status]
+      properties:
+        metadata:
+          $ref: "#/components/schemas/ObjectMeta"
+        status:
+          $ref: "#/components/schemas/NodeWorkloadStatusInput"
+    CatalogObjectCreateRequest:
+      type: object
+      required: [apiVersion, kind, metadata, spec]
+      properties:
+        apiVersion:
+          type: string
+        kind:
+          type: string
+        metadata:
+          $ref: "#/components/schemas/ObjectMeta"
+        spec:
+          type: object
+    CatalogObjectUpdateRequest:
+      type: object
+      required: [apiVersion, kind, metadata, spec]
+      properties:
+        apiVersion:
+          type: string
+        kind:
+          type: string
+        metadata:
+          $ref: "#/components/schemas/ObjectMeta"
+        spec:
+          type: object
+    CatalogStatusUpdateRequest:
+      type: object
+      required: [metadata, status]
+      properties:
+        metadata:
+          $ref: "#/components/schemas/ObjectMeta"
+        status:
+          type: object
+    CatalogListRequest:
+      type: object
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 500
+        continueToken:
+          type: string
+          nullable: true
+        resourceVersion:
+          type: integer
+          format: int64
+          nullable: true
+    CatalogDeleteRequest:
+      type: object
+      required: [resourceVersion]
+      properties:
+        resourceVersion:
+          type: integer
+          format: int64
+          minimum: 1
+    NativeCatalogDiscoveryResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NativeCatalogEntry"

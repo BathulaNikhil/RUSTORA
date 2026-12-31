@@ -12,8 +12,8 @@
 //! 6. `POST /api/v1alpha1/nodes/{name}/credentials/renew` (Gate 2C.6.2)
 //! 7. `GET  /api/v1alpha1/nodes/{name}/credentials` (Gate 2C.6.3)
 //!
-//! Register/heartbeat/workload handlers return HTTP 501 after WP3/WP4 authentication and
-//! self-scope authorization. Business semantics remain Gate 2D. Admin revoke remains a later WP.
+//! Register/heartbeat are Gate 2D business handlers after WP3/WP4 authentication and
+//! self-scope authorization. Workload list/watch/status remain HTTP 501 (Gate 2F / ADR-037).
 
 use std::time::Instant;
 
@@ -22,9 +22,9 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{any, get, post, put};
 use http::StatusCode;
-use rustora_core::RustoraError;
+use rustora_core::{NodeHeartbeatInput, NodeRegistrationInput, RustoraError};
 use rustora_security::{
     Action, AuditEvent, AuditOutcome, AuditStage, EnrollmentRecord, EnrollmentState, ResourceRef,
     WorkerSelfOperation,
@@ -32,16 +32,17 @@ use rustora_security::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::node_store::{heartbeat_node, register_node};
 use crate::rest::{
     ApiState, error_response, extract_request_id, record_response_metrics,
-    require_enrollment_service,
+    require_enrollment_service, require_state_store,
 };
 use crate::worker_authz::{
     WorkerSession, authorize_session_for_operation, worker_protected_router,
 };
 
 const GATE_2D_DEFERRED: &str =
-    "worker route is mounted and authorized; business implementation is deferred to Gate 2D";
+    "worker route is mounted and authorized; business implementation is deferred to Gate 2F";
 const WORKER_ROUTE_API_GROUP: &str = "platform.rustora.io";
 const WORKER_ROUTE_RESOURCE: &str = "workerroutes";
 const SOURCE_COMPONENT: &str = "worker_routes";
@@ -53,11 +54,11 @@ pub fn worker_routes(state: ApiState) -> Router<ApiState> {
     let inner = Router::new()
         .route(
             "/api/v1alpha1/nodes/{name}/register",
-            put(handle_register_stub),
+            put(handle_register),
         )
         .route(
             "/api/v1alpha1/nodes/{name}/heartbeat",
-            post(handle_heartbeat_stub),
+            post(handle_heartbeat),
         )
         .route(
             "/api/v1alpha1/nodes/{name}/workloads",
@@ -72,8 +73,20 @@ pub fn worker_routes(state: ApiState) -> Router<ApiState> {
             put(handle_workload_status_stub),
         )
         .route(RENEW_ROUTE, post(handle_renew_credentials))
-        .route(CREDENTIALS_ROUTE, get(handle_get_credentials));
+        .route(CREDENTIALS_ROUTE, get(handle_get_credentials))
+        // Deny-by-default catch-all for unclassified worker paths. Admin
+        // `.../credentials/revoke` remains a more specific OIDC route and is not
+        // registered on this mTLS nest.
+        .route(
+            "/api/v1alpha1/nodes/{name}/{*worker_path}",
+            any(handle_unknown_worker_operation),
+        );
     worker_protected_router(state, inner)
+}
+
+async fn handle_unknown_worker_operation() -> Response {
+    let err = RustoraError::permission_denied("unknown worker operation is denied");
+    crate::rest::ApiErrorResponse::from_error(&err, None).into_response()
 }
 
 /// `OpenAPI` `RenewNodeCredentialRequest`.
@@ -225,42 +238,170 @@ async fn handle_get_credentials(
     }
 }
 
-async fn handle_register_stub(
+async fn handle_register(
     State(state): State<ApiState>,
     Path(name): Path<String>,
     headers: HeaderMap,
     session: WorkerSession,
+    body: axum::body::Bytes,
 ) -> Response {
-    not_implemented_after_authz(
-        &state,
-        &headers,
-        "PUT",
-        "/api/v1alpha1/nodes/{name}/register",
-        &session,
-        &name,
-        WorkerSelfOperation::Register,
-        "register",
-    )
-    .await
+    let started = Instant::now();
+    let request_id = extract_request_id(&headers);
+    let route = "/api/v1alpha1/nodes/{name}/register";
+    match register_after_authz(&state, &headers, &session, &name, &body, &request_id).await {
+        Ok((status, node)) => {
+            record_response_metrics(&state, "PUT", route, status, started, None);
+            (status, Json(node)).into_response()
+        }
+        Err(err) => error_response(&state, "PUT", route, started, request_id, &err),
+    }
 }
 
-async fn handle_heartbeat_stub(
+async fn register_after_authz(
+    state: &ApiState,
+    _headers: &HeaderMap,
+    session: &WorkerSession,
+    path_node_name: &str,
+    body: &[u8],
+    request_id: &str,
+) -> rustora_core::Result<(StatusCode, rustora_core::Node)> {
+    let trusted = session.session();
+    authorize_session_for_operation(
+        trusted,
+        WorkerSelfOperation::Register,
+        path_node_name,
+        None,
+        None,
+    )?;
+    let input: NodeRegistrationInput = serde_json::from_slice(body).map_err(|_| {
+        RustoraError::invalid_argument("invalid node registration JSON")
+            .with_detail("body", "must be a NodeRegistrationInput object")
+    })?;
+    let store = require_state_store(state)?.clone();
+    let enrollment = require_enrollment_service(state)?;
+    let outcome = register_node(
+        store,
+        enrollment,
+        &state.keyspace,
+        path_node_name,
+        trusted.node_uid(),
+        Some(trusted.serial_hex().to_owned()),
+        &input,
+    )
+    .await?;
+    record_worker_business_audit(
+        state,
+        request_id,
+        trusted.principal(),
+        WorkerSelfOperation::Register,
+        path_node_name,
+        if outcome.created {
+            "register_created"
+        } else {
+            "register_reconnect"
+        },
+    )
+    .await?;
+    let status = if outcome.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, outcome.node))
+}
+
+async fn handle_heartbeat(
     State(state): State<ApiState>,
     Path(name): Path<String>,
     headers: HeaderMap,
     session: WorkerSession,
+    body: axum::body::Bytes,
 ) -> Response {
-    not_implemented_after_authz(
-        &state,
-        &headers,
-        "POST",
-        "/api/v1alpha1/nodes/{name}/heartbeat",
-        &session,
-        &name,
+    let started = Instant::now();
+    let request_id = extract_request_id(&headers);
+    let route = "/api/v1alpha1/nodes/{name}/heartbeat";
+    match heartbeat_after_authz(&state, &session, &name, &body, &request_id).await {
+        Ok(response) => {
+            state
+                .metrics
+                .record_worker_heartbeat(true, started.elapsed());
+            record_response_metrics(&state, "POST", route, StatusCode::OK, started, None);
+            (StatusCode::OK, Json(response)).into_response()
+        }
+        Err(err) => {
+            state
+                .metrics
+                .record_worker_heartbeat(false, started.elapsed());
+            error_response(&state, "POST", route, started, request_id, &err)
+        }
+    }
+}
+
+async fn heartbeat_after_authz(
+    state: &ApiState,
+    session: &WorkerSession,
+    path_node_name: &str,
+    body: &[u8],
+    request_id: &str,
+) -> rustora_core::Result<rustora_core::NodeHeartbeatResponse> {
+    let trusted = session.session();
+    authorize_session_for_operation(
+        trusted,
         WorkerSelfOperation::Heartbeat,
-        "heartbeat",
+        path_node_name,
+        None,
+        None,
+    )?;
+    let input: NodeHeartbeatInput = serde_json::from_slice(body).map_err(|_| {
+        RustoraError::invalid_argument("invalid node heartbeat JSON")
+            .with_detail("body", "must be a NodeHeartbeatInput object")
+    })?;
+    let store = require_state_store(state)?.clone();
+    let response = heartbeat_node(
+        store,
+        &state.keyspace,
+        path_node_name,
+        trusted.node_uid(),
+        &input,
+        state.heartbeat_interval_secs,
     )
-    .await
+    .await?;
+    record_worker_business_audit(
+        state,
+        request_id,
+        trusted.principal(),
+        WorkerSelfOperation::Heartbeat,
+        path_node_name,
+        "heartbeat_accepted",
+    )
+    .await?;
+    Ok(response)
+}
+
+async fn record_worker_business_audit(
+    state: &ApiState,
+    request_id: &str,
+    principal: &rustora_security::Principal,
+    operation: WorkerSelfOperation,
+    path_node_name: &str,
+    reason: &str,
+) -> rustora_core::Result<()> {
+    let event = AuditEvent::new(
+        request_id,
+        principal.clone(),
+        operation.action(),
+        ResourceRef {
+            api_group: WORKER_ROUTE_API_GROUP.to_owned(),
+            resource: WORKER_ROUTE_RESOURCE.to_owned(),
+            namespace: None,
+            name: Some(path_node_name.to_owned()),
+        },
+        AuditOutcome::Allowed,
+    )
+    .with_stage(AuditStage::ResponseComplete)
+    .with_source_component(SOURCE_COMPONENT)
+    .with_reason(format!("worker_route_response:{reason}"));
+    state.audit_sink.record(&event).await
 }
 
 async fn handle_list_workloads_stub(

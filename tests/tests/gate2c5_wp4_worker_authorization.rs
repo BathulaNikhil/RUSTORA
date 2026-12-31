@@ -24,7 +24,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use rustora_api::{
-    ApiState, WorkerSession, authorize_session_for_operation, worker_mtls_authz_middleware,
+    ApiState, WorkerSession, authorize_session_for_operation, build_router,
+    worker_mtls_authz_middleware,
 };
 use rustora_core::{Result, RustoraError};
 use rustora_observability::{HealthRegistry, PlatformMetrics};
@@ -36,6 +37,7 @@ use rustora_security::{
     WorkerCertificateDirectory, WorkerSelfOperation, auth_now_unix, generate_node_keypair_and_csr,
     verify_node_certificate_der,
 };
+use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -260,6 +262,14 @@ fn build_app(fx: &WorkerFx) -> Router {
         )
         .route("/api/v1alpha1/nodes/{name}/register", put(probe_heartbeat))
         .route("/api/v1alpha1/nodes/{name}/workloads", get(probe_heartbeat))
+        .route(
+            "/api/v1alpha1/nodes/{name}/workloads/watch",
+            get(probe_heartbeat),
+        )
+        .route(
+            "/api/v1alpha1/nodes/{name}/workloads/{namespace}/{workload_name}/status",
+            put(probe_heartbeat),
+        )
         .layer(from_fn_with_state(
             state.clone(),
             worker_mtls_authz_middleware,
@@ -504,5 +514,165 @@ async fn wp4_forged_session_extension_cleared_by_middleware()
     let body = body_text(res).await;
     assert!(body.contains("worker-a"));
     assert!(!body.contains("forged-node"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn wp4_unknown_operation_is_denied_not_list_workloads()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let fx = build_worker_fx("worker-a").await?;
+    let app = build_app(&fx);
+    let req = HttpRequest::builder()
+        .method("GET")
+        .uri("/api/v1alpha1/nodes/worker-a/register")
+        .body(Body::empty())?;
+    let res = app.oneshot(req).await?;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let events = fx.audit.events.lock().unwrap();
+    assert!(events.iter().any(|e| {
+        e.outcome == AuditOutcome::Denied
+            && e.reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("unknown_operation"))
+    }));
+    assert!(!events.iter().any(|e| {
+        e.outcome == AuditOutcome::Allowed
+            && e.reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("workloads.list"))
+    }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn wp4_worker_cannot_use_operator_catalog_path_through_worker_middleware()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let fx = build_worker_fx("worker-a").await?;
+    let app = build_app(&fx);
+    let req = HttpRequest::builder()
+        .method("GET")
+        .uri("/api/v1alpha1/namespaces/prod/workloads")
+        .body(Body::empty())?;
+    let res = app.oneshot(req).await?;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+fn production_app(fx: &WorkerFx) -> Router {
+    let metrics = PlatformMetrics::new("wp4-prod");
+    let state = ApiState::new("rustora-control-plane", HealthRegistry::new(), metrics)
+        .with_audit_sink(Arc::clone(&fx.audit) as Arc<dyn AuditSink>)
+        .with_client_cert_authenticator(Arc::clone(&fx.authenticator));
+    let peer = peer_from_der(&fx.leaf_der);
+    build_router(state, Duration::from_secs(10)).layer(from_fn(move |req, next| {
+        let peer = peer.clone();
+        async move { inject_peer(Some(peer), req, next).await }
+    }))
+}
+
+#[tokio::test]
+async fn wp4_cross_node_list_watch_and_status_never_return_501()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let fx = build_worker_fx("worker-a").await?;
+    for (method, uri) in [
+        ("GET", "/api/v1alpha1/nodes/worker-b/workloads"),
+        ("GET", "/api/v1alpha1/nodes/worker-b/workloads/watch"),
+        (
+            "PUT",
+            "/api/v1alpha1/nodes/worker-b/workloads/default/wl-1/status",
+        ),
+    ] {
+        let app = production_app(&fx);
+        let req = HttpRequest::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())?;
+        let res = app.oneshot(req).await?;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+        let body = body_text(res).await;
+        assert!(
+            !body.contains("deferred to Gate 2D"),
+            "cross-node access must not reach 501 handlers: {body}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn wp4_authorized_own_list_watch_status_remain_501()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let fx = build_worker_fx("worker-a").await?;
+    for (method, uri) in [
+        ("GET", "/api/v1alpha1/nodes/worker-a/workloads"),
+        ("GET", "/api/v1alpha1/nodes/worker-a/workloads/watch"),
+        (
+            "PUT",
+            "/api/v1alpha1/nodes/worker-a/workloads/default/wl-1/status",
+        ),
+    ] {
+        let app = production_app(&fx);
+        let req = HttpRequest::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())?;
+        let res = app.oneshot(req).await?;
+        assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED, "{method} {uri}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn wp4_production_unknown_worker_path_is_denied()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let fx = build_worker_fx("worker-a").await?;
+    let app = production_app(&fx);
+    let req = HttpRequest::builder()
+        .method("GET")
+        .uri("/api/v1alpha1/nodes/worker-a/not-a-mounted-operation")
+        .body(Body::empty())?;
+    let res = app.oneshot(req).await?;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let events = fx.audit.events.lock().unwrap();
+    assert!(events.iter().any(|e| {
+        e.outcome == AuditOutcome::Denied
+            && e.reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("unknown_operation"))
+    }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn wp4_worker_cert_cannot_call_operator_rest_or_admin_revoke()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let fx = build_worker_fx("worker-a").await?;
+    for uri in [
+        "/api/v1alpha1/leadership",
+        "/api/v1alpha1/namespaces/prod/resources/workloads",
+        "/api/v1alpha1/enrollments",
+    ] {
+        let app = production_app(&fx);
+        let req = HttpRequest::builder()
+            .method("GET")
+            .uri(uri)
+            .body(Body::empty())?;
+        let res = app.oneshot(req).await?;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    let app = production_app(&fx);
+    let req = HttpRequest::builder()
+        .method("POST")
+        .uri("/api/v1alpha1/nodes/worker-a/credentials/revoke")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"serialHex":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reasonCode":"Admin"}"#,
+        ))?;
+    let res = app.oneshot(req).await?;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let body = body_text(res).await;
+    assert!(
+        !body.contains("unknown worker operation"),
+        "admin revoke must stay on the OIDC route: {body}"
+    );
     Ok(())
 }

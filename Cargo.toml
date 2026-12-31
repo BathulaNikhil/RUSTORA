@@ -8,6 +8,7 @@ members = [
     "crates/rustora-state",
     "crates/rustora-adapters",
     "crates/rustora-api",
+    "crates/rustora-controller",
     "crates/rustora-node-agent",
     "apps/rustora-control-plane",
     "apps/rustora-agent",
@@ -52,6 +53,7 @@ rustora-events = { path = "crates/rustora-events" }
 rustora-state = { path = "crates/rustora-state" }
 rustora-adapters = { path = "crates/rustora-adapters" }
 rustora-api = { path = "crates/rustora-api" }
+rustora-controller = { path = "crates/rustora-controller" }
 rustora-node-agent = { path = "crates/rustora-node-agent" }
 
 # Async & networking

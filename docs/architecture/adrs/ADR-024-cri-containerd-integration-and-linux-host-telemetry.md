@@ -70,3 +70,9 @@ Expand the replaceable runtime boundary (never exposing raw `tonic`/protobuf typ
 - Gate 2E: Real Linux `containerd` connectivity, `Version` / `Status` capability discovery, image pull & inspect.
 - Gate 2F: Real Linux `containerd` pod sandbox + container create/start/inspect/stop/restart/delete, idempotency, and post-kill recovery tests.
 - Gate 2G: Unit & real Linux host resource capacity/allocatable/pressure validation tests.
+
+---
+
+## Review R1 — Gate 2E lifecycle scope (2026-12-28) [Append-Only]
+
+Sections 1 to 6 above are not rewritten, and ADR-024 remains Accepted. By owner decision, ADR-038 moves the pod sandbox and container operations, and their per-operation evidence, from Gate 2F to Gate 2E. Reconciliation and restart recovery stay in Gate 2F. ADR-038 §3.3 lists each point where it differs from this ADR, including the generation label name.

@@ -62,8 +62,8 @@ pub use node_identity::{
     validate_rfc1123_node_name, verify_issued_node_certificate, verify_node_certificate_der,
 };
 pub use rbac::{
-    ClusterRole, ClusterRoleBinding, PolicyRule, RbacAuthorizer, RbacPolicy, Role, RoleBinding,
-    RoleRefKind, Subject, SubjectKind,
+    ClusterRole, ClusterRoleBinding, PHASE3_CATALOG_RBAC_RESOURCES, PolicyRule, RbacAuthorizer,
+    RbacPolicy, Role, RoleBinding, RoleRefKind, Subject, SubjectKind,
 };
 pub use secret::Redacted;
 pub use tls::{

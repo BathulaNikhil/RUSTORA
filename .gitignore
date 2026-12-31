@@ -59,3 +59,6 @@ tmp-*
 .cursor/terminals/
 .cursor/agent-tools/
 .cursor/*.log
+
+
+.vs/*

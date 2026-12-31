@@ -100,3 +100,24 @@ These are **RISK-ACCEPTED** for Phase 2 under Option B. L-03 implementation of s
 ## 8. Status
 
 **Accepted with Conditions** (CONN-08 future-stream bound). Principal Architect disposition for WP 2C.6.10-A.
+
+---
+
+## Review R1 — CONN-08 long-lived worker stream policy (2026-12-22) [Append-Only]
+
+**Status:** Proposed review / Proposed amendment pointer. Historical §§1–8 above are **not rewritten**. ADR-030 remains **Accepted with Conditions**, Option B. L-03 remains RISK-ACCEPTED. This review does not claim TCP kill and does not reopen Option A.
+
+CONN-08 still requires an ADR amendment before shipping long-lived worker streams. Current worker watch is a 501 stub (`worker_routes.rs`). Request-level revoke (CONN-02) remains the Gate 2C.6 behavior.
+
+**Proposed (not approved):** ADR-037 drafts the CONN-08 amendment:
+
+- Do not ship long-lived worker SSE/HTTP2/gRPC watch until ADR-037 is approved and the bound is implemented.
+- Until then, watch stays 501; after Gate 2D, assignment delivery may use authenticated list polling.
+- If a stream later ships: re-validate revoke ≤ 5 seconds fail-closed, or cancel on revoke.
+- Idle TLS sockets remain RISK-ACCEPTED. No TCP-teardown claim.
+
+ADR-037 is **Proposed**. It is not an Accepted amendment of ADR-030. No stream implementation is authorized by this review.
+
+## Review R2 — ADR-037 architecture acceptance (2026-12-22) [Append-Only]
+
+Historical Review R1 is retained. After the Phase 3 architecture approval, ADR-037 is **Accepted**. Long-lived worker streams remain unimplemented. ADR-030 remains **Accepted with Conditions**, Option B. Gate 2C.6 is unchanged. No stream implementation is authorized by this acceptance.

@@ -37,14 +37,18 @@
 ### Gate 2D — Node Registration, Heartbeats & Health Controller (`2C` + `2D` workstreams)
 - **Deliverables:** `register` + `heartbeat` + `list/get nodes` routes, leader-elected `NodeHealthController` (`Ready`/`NotReady`/`Unknown` state machine using control-plane wall clock + etcd list/watch + compaction relist), worker `client.rs` + `heartbeat.rs` reconnect/re-register recovery.
 - **Exit Criteria:** Real-`etcd` integration tests verify idempotent registration, missed-heartbeat transition (`Ready -> NotReady -> Unknown`), reconnect recovery (`-> Ready`), leader failover continuity, and watch compaction recovery.
+- **Gate 2D lock note (2026-12-22):** Approved `Ready` meaning is unchanged. Gate 2D does not invent runtime readiness, so registered nodes remain `Pending` while heartbeat is fresh and become `Unknown` when stale. Recovery restores `Pending`. `Ready`/`NotReady` stay deferred to Gate 2E/2F. See `GATE_2D_ARCHITECTURE_DECISION_LOCK.md`.
 
 ### Gate 2E — CRI v1 Adapter & Real `containerd` Connectivity (`2E` workstream)
 - **Deliverables:** Expanded `rustora-adapters/src/runtime.rs` (`ContainerRuntimeAdapter`, `RuntimeError`), vendored CRI v1 `api.proto`, `rustora-adapters/src/cri/` Unix-socket `tonic` client, Linux `containerd` test harness (`deploy/phase2-linux-test/`).
 - **Exit Criteria:** Real Linux `containerd` tests verify connectivity, `Version`/`Status` capability discovery, OCI image pull & inspect, timeout enforcement, and typed error mapping when `containerd` is unavailable.
+- **Gate 2E implementation note (2026-12-23):** CRI v1 client and `ContainerdRuntimeAdapter` are implemented. Real evidence used isolated `containerd v1.7.24` on Ubuntu 24.04.1. Sandbox/container lifecycle remains Gate 2F. Node `Ready`/`NotReady` remains deferred. See `GATE_2E_FINAL_IMPLEMENTATION_REPORT.md`.
+- **Gate 2E scope note (2026-12-28):** By owner decision, ADR-038 moves the adapter-level sandbox and container operations from Gate 2F into this gate, with real `containerd` evidence for each. This replaces "Sandbox/container lifecycle remains Gate 2F" in the note above. No agent or API path calls these operations in Gate 2E. Details: `GATE_2E_ARCHITECTURE_DECISION_LOCK.md`, Addendum 2026-12-28. Not implemented yet.
 
 ### Gate 2F — Real Container Lifecycle & Crash Recovery (`2F` workstream)
 - **Deliverables:** Control-plane node workload assignment CRUD/watch/status endpoints + worker `reconciler.rs` (bounded per-workload pool, sandbox + container `create`/`start`/`stop`/`restart`/`delete`/inspect, deterministic RUSTORA CRI labels, idempotent restart recovery).
 - **Exit Criteria:** Real Linux `containerd` + real `etcd` integration tests verify full container lifecycle, status reporting, duplicate operation idempotency, and worker kill/restart recovery with zero duplicate or orphaned containers.
+- **Gate 2F scope note (2026-12-28):** Under ADR-038 the individual sandbox and container operations are delivered in Gate 2E. Gate 2F keeps assignment endpoints and execution, `reconciler.rs`, crash/restart recovery, adoption, orphan handling, restart policy, probes, ConfigMap/Secret injection and mounts. Its exit criteria are unchanged.
 
 ### Gate 2G — Linux Node Resource & Pressure Reporting (`2G` workstream)
 - **Deliverables:** `rustora-node-agent/src/resources.rs` (safe `/proc`, `/sys/fs/cgroup`, `rustix::fs::statvfs`, `capacity` vs `allocatable`, `MemoryPressure`/`DiskPressure`/`PIDPressure` hysteresis) + control-plane server-side resource validation (`allocatable <= capacity`, non-zero invariants).

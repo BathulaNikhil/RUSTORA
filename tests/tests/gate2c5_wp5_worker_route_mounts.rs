@@ -197,6 +197,15 @@ const WORKER_ROUTES: &[(&str, &str)] = &[
     ),
 ];
 
+const WORKLOAD_STUB_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/api/v1alpha1/nodes/{name}/workloads"),
+    ("GET", "/api/v1alpha1/nodes/{name}/workloads/watch"),
+    (
+        "PUT",
+        "/api/v1alpha1/nodes/{name}/workloads/default/wl-1/status",
+    ),
+];
+
 fn expand_route(template: &str, name: &str) -> String {
     template.replace("{name}", name)
 }
@@ -240,6 +249,7 @@ async fn spawn_wp5_server(
     let metrics = PlatformMetrics::new("wp5-http");
     let state = ApiState::new("rustora-control-plane", HealthRegistry::new(), metrics)
         .with_audit_sink(Arc::clone(&h.audit) as Arc<dyn AuditSink>)
+        .with_state_store(Arc::clone(&h.store), h.keyspace.clone())
         .with_client_cert_authenticator(Arc::clone(&h.authenticator));
     let app = build_router(state, Duration::from_secs(10));
 
@@ -317,15 +327,25 @@ async fn wp5_authorized_worker_gets_501_on_all_five_routes()
     for (method, template) in WORKER_ROUTES {
         let path = expand_route(template, "wp5-worker-ok");
         let (status, body) = tls_http(&connector, live.addr, method, &path, "").await?;
-        assert_eq!(status, 501, "{method} {path} body={body}");
-        assert!(
-            body.contains("Unimplemented") || body.contains("Gate 2D") || body.contains("deferred"),
-            "body={body}"
-        );
-        assert!(!body.contains("\"status\":200"));
+        if path.ends_with("/register") || path.ends_with("/heartbeat") {
+            assert_eq!(status, 400, "{method} {path} body={body}");
+            assert_ne!(
+                status, 501,
+                "Gate 2D register/heartbeat must not remain 501"
+            );
+        } else {
+            assert_eq!(status, 501, "{method} {path} body={body}");
+            assert!(
+                body.contains("Unimplemented")
+                    || body.contains("Gate 2D")
+                    || body.contains("deferred"),
+                "body={body}"
+            );
+            assert!(!body.contains("\"status\":200"));
+        }
     }
 
-    // WP6: each authorized stub emits a route-level Failed/unimplemented audit (not business success).
+    // WP6: remaining authorized workload stubs emit a route-level Failed/unimplemented audit.
     let events = h.audit.events.lock().expect("audit lock").clone();
     let route_audits: Vec<_> = events
         .iter()
@@ -339,8 +359,8 @@ async fn wp5_authorized_worker_gets_501_on_all_five_routes()
         .collect();
     assert_eq!(
         route_audits.len(),
-        WORKER_ROUTES.len(),
-        "expected one route audit per mounted worker route; got {route_audits:?}"
+        WORKLOAD_STUB_ROUTES.len(),
+        "expected one route audit per remaining 501 workload route; got {route_audits:?}"
     );
     for event in &route_audits {
         assert_eq!(
@@ -494,18 +514,16 @@ async fn wp5_concurrent_workers_isolated_and_no_state_mutation()
             "",
         ),
     );
-    assert_eq!(ra?.0, 501);
-    assert_eq!(rb?.0, 501);
+    assert_eq!(ra?.0, 400);
+    assert_eq!(rb?.0, 400);
     assert_eq!(rab?.0, 403);
 
-    // No node registration records invented under platform resources by stubs.
-    let prefix = h
-        .keyspace
-        .collection_prefix("platform.rustora.io", "nodes", None)?;
+    // Empty authorized register bodies must not persist Node objects.
+    let prefix = h.keyspace.catalog_kind_prefix("Node")?;
     let (objs, _) = h.store.list(&prefix, 100).await?;
     assert!(
         objs.is_empty(),
-        "WP5 stubs must not persist node business state"
+        "invalid register bodies must not persist node business state"
     );
 
     let _ = live.shutdown.send(());
@@ -533,9 +551,13 @@ async fn wp5_wrong_method_does_not_expose_unintended_handler()
         "",
     )
     .await?;
+    assert_eq!(
+        status, 403,
+        "unknown worker method must Deny, not fall through; status={status} body={body}"
+    );
     assert!(
-        status == 405 || status == 404,
-        "unexpected status={status} body={body}"
+        !body.contains("workloads.list"),
+        "unknown operation must not be audited as ListWorkloads"
     );
 
     let _ = live.shutdown.send(());

@@ -915,6 +915,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn denies_certificate_directory_identity_mismatch() {
+        let fx = issue_fixture("worker-mismatch");
+        let dir = Arc::new(MemDirectory::default());
+        let rev = Arc::new(MemRevocation::default());
+        let audit = Arc::new(MemAudit::default());
+        let (mut issued, _) = seed_issued(&dir, &fx, EnrollmentState::Issued);
+        issued.node_name = "other-worker".to_owned();
+        dir.issued
+            .lock()
+            .unwrap()
+            .insert(issued.serial_hex.clone(), issued);
+        let auth = ClientCertAuthenticator::new(
+            fx.ca_der.clone(),
+            Arc::clone(&dir) as Arc<dyn WorkerCertificateDirectory>,
+            Arc::clone(&rev) as Arc<dyn RevocationLookup>,
+            Arc::clone(&audit) as Arc<dyn AuditSink>,
+        )
+        .unwrap();
+        let peer = PeerClientCertificate::from_rustls_peer_certificates(&[CertificateDer::from(
+            fx.leaf_der.clone(),
+        )])
+        .unwrap();
+        let err = auth
+            .authenticate("req-mismatch", Some(&peer), auth_now_unix())
+            .await
+            .expect_err("directory mismatch");
+        assert_eq!(err.code(), rustora_core::ErrorCode::Unauthenticated);
+        assert!(audit.events.lock().unwrap().iter().any(|e| {
+            e.reason
+                .as_deref()
+                .is_some_and(|r| r.contains("certificate_directory_mismatch"))
+        }));
+    }
+
+    #[tokio::test]
     async fn denies_when_audit_sink_fails() {
         let fx = issue_fixture("worker-audit");
         let dir = Arc::new(MemDirectory::default());

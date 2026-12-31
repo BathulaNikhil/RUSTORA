@@ -2534,8 +2534,21 @@ dependencies = [
 name = "rustora-adapters"
 version = "0.1.0"
 dependencies = [
+ "hyper-util",
+ "prost",
+ "prost-build",
+ "protoc-bin-vendored",
  "rustora-core",
  "serde",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "tower",
+ "tracing",
 ]
 
 [[package]]
@@ -2606,6 +2619,7 @@ dependencies = [
  "jsonwebtoken",
  "reqwest",
  "rustora-api",
+ "rustora-controller",
  "rustora-core",
  "rustora-events",
  "rustora-observability",
@@ -2616,6 +2630,22 @@ dependencies = [
  "tonic",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "rustora-controller"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "jiff",
+ "rustora-core",
+ "rustora-observability",
+ "rustora-state",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2654,12 +2684,14 @@ dependencies = [
  "etcd-client",
  "futures-util",
  "http",
+ "jiff",
  "jsonwebtoken",
  "rcgen",
  "reqwest",
  "rustls",
  "rustora-adapters",
  "rustora-api",
+ "rustora-controller",
  "rustora-core",
  "rustora-events",
  "rustora-node-agent",
@@ -2685,6 +2717,8 @@ dependencies = [
  "rcgen",
  "reqwest",
  "ring",
+ "rustls",
+ "rustora-adapters",
  "rustora-core",
  "rustora-observability",
  "rustora-security",

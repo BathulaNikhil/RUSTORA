@@ -74,13 +74,14 @@ pub fn classify_worker_operation(method: &str, path: &str) -> Option<WorkerSelfO
     let rest = path.strip_prefix("/api/v1alpha1/nodes/")?;
     let mut parts = rest.split('/');
     let _name = parts.next()?;
-    match (
-        method,
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-    ) {
+    let first = parts.next();
+    let second = parts.next();
+    let third = parts.next();
+    let fourth = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
+    match (method, first, second, third, fourth) {
         ("PUT", Some("register"), None, None, None) => Some(WorkerSelfOperation::Register),
         ("POST", Some("heartbeat"), None, None, None) => Some(WorkerSelfOperation::Heartbeat),
         ("GET", Some("workloads"), None, None, None) => Some(WorkerSelfOperation::ListWorkloads),
@@ -156,14 +157,25 @@ pub async fn enforce_worker_mtls_authz(
         .authenticate(request_id, peer, auth_now_unix())
         .await?;
 
-    require_worker_session(&session)?;
-    reject_worker_privilege_escalation(&session)?;
+    enforce_authenticated_worker_session(state, request_id, &session).await?;
 
     let mut assertion = identity_assertions_from_query(query);
     assertion.path_node_name = extract_path_node_name(path).map(str::to_owned);
 
-    let operation =
-        classify_worker_operation(method, path).unwrap_or(WorkerSelfOperation::ListWorkloads);
+    let Some(operation) = classify_worker_operation(method, path) else {
+        record_worker_authz_audit(
+            state.audit_sink.as_ref(),
+            request_id,
+            session.principal(),
+            Action::Get,
+            AuditOutcome::Denied,
+            "worker_authz_denied:unknown_operation",
+        )
+        .await?;
+        return Err(RustoraError::permission_denied(
+            "unknown worker operation is denied",
+        ));
+    };
 
     if assertion.path_node_name.is_none() {
         record_worker_authz_audit(
@@ -284,6 +296,38 @@ pub fn authorize_session_for_operation(
     )
 }
 
+async fn enforce_authenticated_worker_session(
+    state: &ApiState,
+    request_id: &str,
+    session: &AuthenticatedNodeSession,
+) -> Result<()> {
+    if let Err(err) = require_worker_session(session) {
+        record_worker_authz_audit(
+            state.audit_sink.as_ref(),
+            request_id,
+            session.principal(),
+            Action::Get,
+            AuditOutcome::Denied,
+            "worker_authz_denied:invalid_worker_session",
+        )
+        .await?;
+        return Err(sanitize_worker_authz_error(&err));
+    }
+    if let Err(err) = reject_worker_privilege_escalation(session) {
+        record_worker_authz_audit(
+            state.audit_sink.as_ref(),
+            request_id,
+            session.principal(),
+            Action::Get,
+            AuditOutcome::Denied,
+            "worker_authz_denied:privilege_escalation",
+        )
+        .await?;
+        return Err(sanitize_worker_authz_error(&err));
+    }
+    Ok(())
+}
+
 fn sanitize_worker_authz_error(err: &RustoraError) -> RustoraError {
     match err.code() {
         rustora_core::ErrorCode::PermissionDenied => {
@@ -323,4 +367,59 @@ async fn record_worker_authz_audit(
     .with_source_component("worker_authz")
     .with_reason(reason.into());
     sink.record(&event).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifier_recognizes_approved_operations_and_rejects_unknown() {
+        assert_eq!(
+            classify_worker_operation("PUT", "/api/v1alpha1/nodes/worker-a/register"),
+            Some(WorkerSelfOperation::Register)
+        );
+        assert_eq!(
+            classify_worker_operation("GET", "/api/v1alpha1/nodes/worker-a/workloads"),
+            Some(WorkerSelfOperation::ListWorkloads)
+        );
+        assert_eq!(
+            classify_worker_operation("GET", "/api/v1alpha1/nodes/worker-a/register"),
+            None
+        );
+        assert_eq!(
+            classify_worker_operation("POST", "/api/v1alpha1/nodes/worker-a/workloads"),
+            None
+        );
+        assert_eq!(
+            classify_worker_operation("GET", "/api/v1alpha1/nodes/worker-a/unknown"),
+            None
+        );
+        assert_eq!(
+            classify_worker_operation("POST", "/api/v1alpha1/nodes/worker-a/credentials/revoke"),
+            None
+        );
+        assert_eq!(
+            classify_worker_operation("GET", "/api/v1alpha1/namespaces/prod/workloads"),
+            None
+        );
+        assert_eq!(
+            classify_worker_operation(
+                "PUT",
+                "/api/v1alpha1/nodes/worker-a/workloads/default/wl-1/status/extra"
+            ),
+            None
+        );
+        assert_eq!(
+            classify_worker_operation("PUT", "/api/v1alpha1/nodes/worker-a/register/"),
+            None
+        );
+        assert_eq!(
+            classify_worker_operation(
+                "PUT",
+                "/api/v1alpha1/nodes/worker-a/workloads/default/wl-1/status"
+            ),
+            Some(WorkerSelfOperation::UpdateWorkloadStatus)
+        );
+    }
 }

@@ -55,15 +55,29 @@ impl WorkerSelfOperation {
         }
     }
 
+    /// Closed allow-list: every `WorkerSelfOperation` variant is an approved self-op.
+    #[must_use]
+    pub const fn is_approved(self) -> bool {
+        matches!(
+            self,
+            Self::Register
+                | Self::Heartbeat
+                | Self::ListWorkloads
+                | Self::WatchWorkloads
+                | Self::UpdateWorkloadStatus
+                | Self::RenewCredentials
+                | Self::GetCredentials
+        )
+    }
+
     /// Resource plural used for audit / future RBAC evaluation (not a cluster-admin grant).
     #[must_use]
     pub const fn resource_plural(self) -> &'static str {
         match self {
             Self::Register => "noderegistrations",
             Self::Heartbeat => "nodeheartbeats",
-            Self::ListWorkloads | Self::WatchWorkloads | Self::UpdateWorkloadStatus => {
-                "nodeworkloads"
-            }
+            Self::ListWorkloads | Self::WatchWorkloads => "nodeworkloads",
+            Self::UpdateWorkloadStatus => "nodeworkloadstatus",
             Self::RenewCredentials | Self::GetCredentials => "nodecredentials",
         }
     }
@@ -164,8 +178,11 @@ pub fn authorize_worker_self_scope(
         identity.assert_matches_node_uid(claimed_uid)?;
     }
 
-    // Explicit allow-list gate: only approved self operations may pass (classify upstream).
-    let _ = operation;
+    if !operation.is_approved() {
+        return Err(RustoraError::permission_denied(
+            "unknown worker operation is denied",
+        ));
+    }
     Ok(scope)
 }
 
@@ -297,5 +314,28 @@ mod tests {
         let mut s = session("worker-a", uid);
         s.set_principal_for_tests(Principal::new("admin@rustora.io", PrincipalKind::HumanOidc));
         assert!(require_worker_session(&s).is_err());
+    }
+
+    #[test]
+    fn approved_self_operations_are_closed_allow_list() {
+        for operation in [
+            WorkerSelfOperation::Register,
+            WorkerSelfOperation::Heartbeat,
+            WorkerSelfOperation::ListWorkloads,
+            WorkerSelfOperation::WatchWorkloads,
+            WorkerSelfOperation::UpdateWorkloadStatus,
+            WorkerSelfOperation::RenewCredentials,
+            WorkerSelfOperation::GetCredentials,
+        ] {
+            assert!(operation.is_approved());
+        }
+        assert_eq!(
+            WorkerSelfOperation::UpdateWorkloadStatus.resource_plural(),
+            "nodeworkloadstatus"
+        );
+        assert_eq!(
+            WorkerSelfOperation::ListWorkloads.resource_plural(),
+            "nodeworkloads"
+        );
     }
 }

@@ -102,6 +102,16 @@ async fn mint_pending(
     rustora_security::MintedBootstrapToken,
     rustora_api::EnrollmentSubmitResponse,
 )> {
+    mint_pending_named(svc, "worker-01").await
+}
+
+async fn mint_pending_named(
+    svc: &EnrollmentService,
+    node_name: &str,
+) -> Result<(
+    rustora_security::MintedBootstrapToken,
+    rustora_api::EnrollmentSubmitResponse,
+)> {
     let admin = Principal::new("admin@rustora.io", PrincipalKind::HumanOidc);
     let minted = svc
         .create_bootstrap_token(
@@ -114,13 +124,13 @@ async fn mint_pending(
             },
         )
         .await?;
-    let (_, csr) = generate_node_keypair_and_csr("worker-01")?;
+    let (_, csr) = generate_node_keypair_and_csr(node_name)?;
     let enrolled = svc
         .consume_bootstrap_token_and_enroll(
             "req-enroll",
             &EnrollmentSubmitRequest {
                 raw_token: minted.raw_token.clone(),
-                node_name: "worker-01".to_owned(),
+                node_name: node_name.to_owned(),
                 node_uid: Uuid::new_v4(),
                 csr_pem: csr,
             },
@@ -294,7 +304,9 @@ async fn real_etcd_http_approve_poll_reject_and_secret_non_leakage()
         assert!(!json.contains("PRIVATE KEY"));
     }
 
-    let (_m2, pending2) = mint_pending(&svc).await?;
+    // Gate 2C.6 binds an Issued name to its UID. The reject path uses a second node
+    // so this test still covers reject/non-leakage without reassigning worker-01.
+    let (_m2, pending2) = mint_pending_named(&svc, "worker-02").await?;
     let rejected = app
         .clone()
         .oneshot(

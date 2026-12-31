@@ -14,7 +14,8 @@ use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
 use rustora_core::{
     ErrorCode, ErrorDetail, ObjectEnvelope, ObjectMeta, PlatformInfo, ResourceVersion, Result,
-    RustoraError, TypeMeta, validate_dns_label, validate_dns_subdomain,
+    RustoraError, TypeMeta, reject_generic_catalog_plural, validate_dns_label,
+    validate_dns_subdomain,
 };
 use rustora_events::{DomainEvent, EventEngine, EventType};
 use rustora_observability::{HealthRegistry, PlatformMetrics};
@@ -36,6 +37,7 @@ use uuid::Uuid;
 
 use crate::admin_credential_routes::admin_credential_routes;
 use crate::audit_routes::audit_routes;
+use crate::catalog_routes::catalog_routes;
 use crate::enrollment_routes::enrollment_routes;
 use crate::enrollment_store::EnrollmentService;
 use crate::worker_routes::worker_routes;
@@ -67,6 +69,10 @@ pub struct ApiState {
     pub client_cert_authenticator: Option<Arc<ClientCertAuthenticator>>,
     /// Optional durable audit reader (`ADR-029`); absent when tracing-only.
     pub pg_audit: Option<Arc<crate::audit_pg::PgAuditSink>>,
+    /// Approved heartbeat interval returned to workers (`G2D-PRE-06`).
+    pub heartbeat_interval_secs: u64,
+    /// Approved heartbeat grace used by `NodeHealthController`.
+    pub heartbeat_grace_secs: u64,
 }
 
 impl ApiState {
@@ -92,6 +98,8 @@ impl ApiState {
             enrollment_service: None,
             client_cert_authenticator: None,
             pg_audit: None,
+            heartbeat_interval_secs: rustora_core::DEFAULT_HEARTBEAT_INTERVAL_SECS,
+            heartbeat_grace_secs: rustora_core::DEFAULT_HEARTBEAT_GRACE_SECS,
         }
     }
 
@@ -146,6 +154,18 @@ impl ApiState {
     pub fn with_enrollment_service(mut self, enrollment_service: EnrollmentService) -> Self {
         self.enrollment_service = Some(enrollment_service);
         self
+    }
+
+    /// Sets Gate 2D heartbeat interval/grace after validating approved bounds.
+    pub fn with_heartbeat_policy(
+        mut self,
+        interval_secs: u64,
+        grace_secs: u64,
+    ) -> rustora_core::Result<Self> {
+        rustora_core::validate_heartbeat_timing(interval_secs, grace_secs)?;
+        self.heartbeat_interval_secs = interval_secs;
+        self.heartbeat_grace_secs = grace_secs;
+        Ok(self)
     }
 
     /// Attaches the Gate 2C.5 [`ClientCertAuthenticator`] for opt-in worker mTLS authorization.
@@ -294,7 +314,9 @@ pub fn build_router(state: ApiState, request_timeout: Duration) -> Router {
                 .put(handle_update_cluster)
                 .delete(handle_delete_cluster),
         )
-        .route("/api/v1alpha1/watch/{resource}", get(handle_watch_cluster));
+        .route("/api/v1alpha1/watch/{resource}", get(handle_watch_cluster))
+        .merge(catalog_routes())
+        .merge(crate::node_routes::node_operator_routes());
 
     audit_routes(admin_credential_routes(enrollment_routes(router)))
         .merge(worker)
@@ -421,6 +443,25 @@ pub(crate) async fn enforce_authn_authz(
         }
     };
 
+    if principal.kind == rustora_security::PrincipalKind::WorkerNode {
+        state.metrics.record_authz_decision("deny");
+        record_rest_audit(
+            state,
+            &oidc_audit_event(
+                request_id,
+                principal,
+                action,
+                resource,
+                AuditOutcome::Denied,
+                "worker principals cannot call operator REST APIs",
+            ),
+        )
+        .await;
+        return Err(RustoraError::permission_denied(
+            "worker principals cannot call operator REST APIs",
+        ));
+    }
+
     let access_req = AccessRequest {
         principal: principal.clone(),
         action,
@@ -463,7 +504,7 @@ pub(crate) async fn enforce_authn_authz(
     }
 }
 
-fn require_state_store(state: &ApiState) -> Result<&Arc<dyn StateStore>> {
+pub(crate) fn require_state_store(state: &ApiState) -> Result<&Arc<dyn StateStore>> {
     state
         .state_store
         .as_ref()
@@ -659,6 +700,10 @@ async fn create_resource_impl(
         return error_response(state, "POST", route, started, request_id, &err);
     }
 
+    if let Err(err) = reject_generic_catalog_plural(&resource) {
+        return error_response(state, "POST", route, started, request_id, &err);
+    }
+
     if let Err(err) = validate_create_input(&resource, namespace.as_deref(), &input) {
         return error_response(state, "POST", route, started, request_id, &err);
     }
@@ -814,6 +859,10 @@ async fn list_resources_impl(
         return error_response(state, "GET", route, started, request_id, &err);
     }
 
+    if let Err(err) = reject_generic_catalog_plural(&resource) {
+        return error_response(state, "GET", route, started, request_id, &err);
+    }
+
     let store = match require_state_store(state) {
         Ok(s) => s,
         Err(err) => return error_response(state, "GET", route, started, request_id, &err),
@@ -924,6 +973,10 @@ async fn get_resource_impl(
         return error_response(state, "GET", route, started, request_id, &err);
     }
 
+    if let Err(err) = reject_generic_catalog_plural(&resource) {
+        return error_response(state, "GET", route, started, request_id, &err);
+    }
+
     let store = match require_state_store(state) {
         Ok(s) => s,
         Err(err) => return error_response(state, "GET", route, started, request_id, &err),
@@ -1024,6 +1077,10 @@ async fn update_resource_impl(
     )
     .await
     {
+        return error_response(state, "PUT", route, started, request_id, &err);
+    }
+
+    if let Err(err) = reject_generic_catalog_plural(&resource) {
         return error_response(state, "PUT", route, started, request_id, &err);
     }
 
@@ -1194,6 +1251,10 @@ async fn delete_resource_impl(
         return error_response(state, "DELETE", route, started, request_id, &err);
     }
 
+    if let Err(err) = reject_generic_catalog_plural(&resource) {
+        return error_response(state, "DELETE", route, started, request_id, &err);
+    }
+
     let store = match require_state_store(state) {
         Ok(s) => s,
         Err(err) => return error_response(state, "DELETE", route, started, request_id, &err),
@@ -1309,6 +1370,10 @@ async fn watch_resources_impl(
     )
     .await
     {
+        return error_response(state, "GET", route, started, request_id, &err);
+    }
+
+    if let Err(err) = reject_generic_catalog_plural(&resource) {
         return error_response(state, "GET", route, started, request_id, &err);
     }
 
@@ -1435,6 +1500,84 @@ mod tests {
             .body(Body::empty())?;
         let resp = app.oneshot(req).await?;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct WorkerJwtAuthenticator;
+
+    #[async_trait::async_trait]
+    impl Authenticator for WorkerJwtAuthenticator {
+        async fn authenticate(&self, _credentials: &AuthCredentials) -> Result<Principal> {
+            Ok(Principal::new(
+                "system:node:worker-a",
+                PrincipalKind::WorkerNode,
+            ))
+        }
+    }
+
+    #[derive(Debug)]
+    struct AllowAllAuthorizer;
+
+    impl Authorizer for AllowAllAuthorizer {
+        fn authorize(&self, _request: &AccessRequest) -> Result<AuthzDecision> {
+            Ok(AuthzDecision::Allow {
+                matched_policy: "test-allow-all".to_owned(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn operator_rest_denies_worker_jwt_even_if_authorizer_allows()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let state = ApiState::new(
+            "rustora-control-plane",
+            HealthRegistry::new(),
+            PlatformMetrics::new("rustora-control-plane"),
+        )
+        .with_authenticator(std::sync::Arc::new(WorkerJwtAuthenticator))
+        .with_authorizer(std::sync::Arc::new(AllowAllAuthorizer));
+        let app = build_router(state, Duration::from_secs(10));
+        let req = Request::builder()
+            .uri("/api/v1alpha1/leadership")
+            .header("authorization", "Bearer worker-token")
+            .body(Body::empty())?;
+        let resp = app.oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unknown_worker_path_fails_closed_instead_of_not_found()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let app = test_router();
+        let req = Request::builder()
+            .uri("/api/v1alpha1/nodes/worker-a/not-a-mounted-operation")
+            .body(Body::empty())?;
+        let resp = app.oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn admin_revoke_remains_oidc_not_worker_unknown_operation()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let app = test_router();
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1alpha1/nodes/worker-a/credentials/revoke")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"serialHex":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reasonCode":"Admin"}"#,
+            ))?;
+        let resp = app.oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 16).await?;
+        let text = String::from_utf8(body.to_vec())?;
+        assert!(
+            !text.contains("unknown worker operation"),
+            "admin revoke must not be swallowed by worker catch-all: {text}"
+        );
         Ok(())
     }
 

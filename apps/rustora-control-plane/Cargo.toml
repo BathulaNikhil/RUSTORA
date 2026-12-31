@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 rustora-api = { workspace = true }
+rustora-controller = { workspace = true }
 rustora-core = { workspace = true }
 rustora-events = { workspace = true }
 rustora-observability = { workspace = true }

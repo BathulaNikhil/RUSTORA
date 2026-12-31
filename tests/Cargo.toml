@@ -16,12 +16,14 @@ axum = { workspace = true }
 etcd-client = { workspace = true }
 futures-util = { workspace = true }
 http = { workspace = true }
+jiff = { workspace = true }
 jsonwebtoken = { workspace = true }
 rcgen = { workspace = true }
 reqwest = { workspace = true }
 rustls = { workspace = true }
 rustora-adapters = { workspace = true }
 rustora-api = { workspace = true }
+rustora-controller = { workspace = true }
 rustora-core = { workspace = true }
 rustora-events = { workspace = true }
 rustora-observability = { workspace = true }

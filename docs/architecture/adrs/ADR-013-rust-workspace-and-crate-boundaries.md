@@ -67,3 +67,28 @@ New crates (e.g., `rustora-scheduler`, `rustora-controller`, `rustora-compat`, `
 
 - `cargo metadata`, `cargo build --workspace`, `cargo test --workspace`, and `cargo clippy --workspace --all-targets` pass cleanly.
 - Dependency graph audited against the acyclic rules above.
+
+---
+
+## Review R1 — Phase 3 controller crate boundary (2026-12-22) [Append-Only]
+
+**Status:** Proposed review. Historical §§1–6 above are **not rewritten**. This note does not change the Accepted Foundation status of ADR-013.
+
+WP-P3-00 inspected `Cargo.toml` at `59ae98a`: no `rustora-controller` crate exists. ADR-013 §3 already names `rustora-controller` as a future crate that may be introduced only via ADR review.
+
+**Proposed (not approved):** ADR-033 drafts that boundary:
+
+- New library crate `crates/rustora-controller` only after ADR-033 approval and WP-P3-05 authorization.
+- Allowed deps: `rustora-core`, `rustora-observability`, `rustora-state`, optional advisory `rustora-events`.
+- Forbidden: `rustora-api`, adapters, etcd-client direct, PostgreSQL.
+- `apps/rustora-agent` / `rustora-node-agent` still MUST NEVER depend on `rustora-state` or the new controller crate.
+
+If ADR-033 is rejected, this historical Future Phase Expansion Rule remains the only authorization text. No crate is created by this review.
+
+---
+
+## Review R2 — `rustora-controller` crate exists (2026-12-22) [Append-Only]
+
+**Status:** Implementation note after Accepted ADR-033 and authorized WP-P3-05. Historical §§1–6 and Review R1 are **not rewritten**.
+
+WP-P3-05 created `crates/rustora-controller` as a workspace member. Direct dependencies are `rustora-core`, `rustora-observability`, `rustora-state`, `async-trait`, `futures-util`, `tokio`, and `tracing`. The crate manifest does not depend on `rustora-api`, `rustora-adapters`, `etcd-client`, or sqlx. `apps/rustora-agent` and `rustora-node-agent` remain free of `rustora-state` and `rustora-controller`.

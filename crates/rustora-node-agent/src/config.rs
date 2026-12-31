@@ -13,6 +13,19 @@ const MAX_LABEL_KEY_LEN: usize = 253;
 const MAX_LABEL_VALUE_LEN: usize = 253;
 const MAX_LOG_FILTER_LEN: usize = 512;
 
+const fn default_cri_connect_timeout_secs() -> u64 {
+    5
+}
+const fn default_cri_operation_timeout_secs() -> u64 {
+    30
+}
+const fn default_cri_pull_timeout_secs() -> u64 {
+    300
+}
+const fn default_cri_max_concurrent_operations() -> usize {
+    8
+}
+
 /// System and agent resource reservations deducted from host capacity to compute allocatable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceReservationConfig {
@@ -51,6 +64,18 @@ pub struct AgentConfig {
     pub state_dir: PathBuf,
     /// CRI runtime Unix Domain Socket path (default `/run/containerd/containerd.sock`).
     pub cri_socket_path: PathBuf,
+    /// CRI connection timeout in seconds (`1..=30`).
+    #[serde(default = "default_cri_connect_timeout_secs")]
+    pub cri_connect_timeout_secs: u64,
+    /// CRI operation timeout in seconds (`1..=120`).
+    #[serde(default = "default_cri_operation_timeout_secs")]
+    pub cri_operation_timeout_secs: u64,
+    /// CRI image pull timeout in seconds (`1..=900`).
+    #[serde(default = "default_cri_pull_timeout_secs")]
+    pub cri_pull_timeout_secs: u64,
+    /// Maximum concurrent CRI operations (`1..=64`).
+    #[serde(default = "default_cri_max_concurrent_operations")]
+    pub cri_max_concurrent_operations: usize,
     /// Heartbeat reporting cadence in seconds (`1..=300`).
     pub heartbeat_interval_secs: u64,
     /// Per-RPC HTTP request timeout in seconds (`1..=120`).
@@ -85,6 +110,10 @@ impl AgentConfig {
             allow_non_loopback_diagnostics: false,
             state_dir,
             cri_socket_path: PathBuf::from("/run/containerd/containerd.sock"),
+            cri_connect_timeout_secs: default_cri_connect_timeout_secs(),
+            cri_operation_timeout_secs: default_cri_operation_timeout_secs(),
+            cri_pull_timeout_secs: default_cri_pull_timeout_secs(),
+            cri_max_concurrent_operations: default_cri_max_concurrent_operations(),
             heartbeat_interval_secs: 10,
             request_timeout_secs: 15,
             max_concurrent_tasks: 8,
@@ -134,12 +163,7 @@ impl AgentConfig {
             );
         }
 
-        if self.cri_socket_path.as_os_str().is_empty() {
-            return Err(
-                RustoraError::invalid_argument("invalid worker agent configuration")
-                    .with_detail("agent.cri_socket_path", "must not be empty"),
-            );
-        }
+        self.validate_cri_settings()?;
 
         if self.heartbeat_interval_secs == 0 || self.heartbeat_interval_secs > 300 {
             return Err(
@@ -238,6 +262,60 @@ impl AgentConfig {
 
     pub const fn shutdown_drain_timeout(&self) -> Duration {
         Duration::from_secs(self.shutdown_drain_timeout_secs)
+    }
+
+    fn validate_cri_settings(&self) -> Result<()> {
+        if self.cri_socket_path.as_os_str().is_empty() {
+            return Err(
+                RustoraError::invalid_argument("invalid worker agent configuration")
+                    .with_detail("agent.cri_socket_path", "must not be empty"),
+            );
+        }
+        if self.cri_connect_timeout_secs == 0 || self.cri_connect_timeout_secs > 30 {
+            return Err(
+                RustoraError::invalid_argument("invalid worker agent configuration")
+                    .with_detail("agent.cri_connect_timeout_secs", "must be between 1 and 30"),
+            );
+        }
+        if self.cri_operation_timeout_secs == 0 || self.cri_operation_timeout_secs > 120 {
+            return Err(
+                RustoraError::invalid_argument("invalid worker agent configuration").with_detail(
+                    "agent.cri_operation_timeout_secs",
+                    "must be between 1 and 120",
+                ),
+            );
+        }
+        if self.cri_pull_timeout_secs == 0 || self.cri_pull_timeout_secs > 900 {
+            return Err(
+                RustoraError::invalid_argument("invalid worker agent configuration")
+                    .with_detail("agent.cri_pull_timeout_secs", "must be between 1 and 900"),
+            );
+        }
+        if self.cri_max_concurrent_operations == 0 || self.cri_max_concurrent_operations > 64 {
+            return Err(
+                RustoraError::invalid_argument("invalid worker agent configuration").with_detail(
+                    "agent.cri_max_concurrent_operations",
+                    "must be between 1 and 64",
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn runtime_config(&self) -> rustora_adapters::RuntimeConfig {
+        let defaults = rustora_adapters::RuntimeConfig::for_node(&self.node_name);
+        let operation_timeout = Duration::from_secs(self.cri_operation_timeout_secs);
+        rustora_adapters::RuntimeConfig {
+            socket_path: self.cri_socket_path.clone(),
+            connect_timeout: Duration::from_secs(self.cri_connect_timeout_secs),
+            operation_timeout,
+            pull_timeout: Duration::from_secs(self.cri_pull_timeout_secs),
+            // Not configurable yet, and it must not be longer than the operation timeout.
+            queue_timeout: defaults.queue_timeout.min(operation_timeout),
+            max_concurrent_operations: self.cri_max_concurrent_operations,
+            ..defaults
+        }
     }
 }
 
@@ -395,6 +473,20 @@ mod tests {
 
         cfg.allow_non_loopback_diagnostics = true;
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn runtime_config_is_valid_and_ignores_the_control_plane_retry_policy() {
+        let mut cfg =
+            AgentConfig::local_default("worker-01", PathBuf::from("/var/lib/rustora-agent"));
+        cfg.retry_policy.max_attempts = 1;
+        cfg.cri_connect_timeout_secs = 3;
+        cfg.cri_operation_timeout_secs = 4;
+        let runtime = cfg.runtime_config();
+        assert_eq!(runtime.validate(), Ok(()));
+        assert_eq!(runtime.node_name, "worker-01");
+        assert_eq!(runtime.queue_timeout, Duration::from_secs(4));
+        assert_eq!(runtime.retry_policy, RetryPolicy::default());
     }
 
     #[test]

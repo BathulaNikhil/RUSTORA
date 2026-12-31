@@ -1,8 +1,8 @@
 # RUSTORA — Gate 2C.6 Test Acceptance Matrix
 
 - **Gate:** Gate 2C.6
-- **Date:** 2026-12-08
-- **Status:** **`GATE_2C_6_ACCEPTED_WITH_LIMITATIONS`**; WP **2C.6.10** **`WP_2C_6_10_ACCEPTED_WITH_LIMITATIONS`** (`GATE_2C_6_10_FINAL_REPORT.md`) — do not auto-promote
+- **Date:** 2026-12-22
+- **Status:** **`GATE_2C_6_ACCEPTED_WITH_LIMITATIONS`**; L-05 **CLOSED** after Windows MSVC + Ubuntu 24.04.1 workspace gates (`GATE_2C_6_FINAL_ACCEPTANCE_REVIEW.md`) — do not auto-promote
 - **Normative:** `ADR-026`, `ADR-027` (**Accepted with Conditions**), `ADR-028` (**Accepted with Conditions**), `ADR-029` (**Accepted with Conditions**), `GATE_2C_6_CERTIFICATE_LIFECYCLE_ARCHITECTURE.md`
 - **Rules:** Prefer real rustls + real etcd. Mocks alone are insufficient for Critical/High. No K8s conformance claims.
 
@@ -169,12 +169,20 @@
 | L-02 | ADR-027 | **CLOSED WITH EVIDENCE** — Accepted with Conditions; no confirm RPC |
 | L-03 | TCP kill / session terminate | **RISK-ACCEPTED** — ADR-030 Option B; request-level enforcement; keep-alive same-socket 401 (`t_l03_keepalive_same_socket_revoked_denied`); TCP kill **not** implemented |
 | L-04 | Partition tooling | **CLOSED WITH EVIDENCE** — WP9C 2/2 Ubuntu |
-| L-05 | Full workspace | **PARTIALLY CLOSED** — Windows `cargo test --workspace` EXIT 0 (164/0/71); Ubuntu re-run **blocked** (WSL hung). See `GATE_2C_6_10_B_FULL_WORKSPACE_VALIDATION_REPORT.md` |
+| L-05 | Full workspace | **CLOSED** — Windows MSVC four gates EXIT 0 (164/0/71); Ubuntu 24.04.1 four gates EXIT 0 (168/0/71). Ignored infra tests not counted as passed. See `GATE_2C_6_FINAL_ACCEPTANCE_REVIEW.md` |
 
 ### WP 2C.6.10 disposition (2026-12-08)
 
 | Workstream | Verdict | Notes |
 | :--- | :--- | :--- |
 | A — L-03 | `WP_2C_6_10_A_ACCEPTED_WITH_LIMITATIONS` | ADR-030 Option B; L-03 **RISK-ACCEPTED** |
-| B — L-05 | `WP_2C_6_10_B_ACCEPTED_WITH_LIMITATIONS` | Windows WS complete; Ubuntu blocked |
-| Package | **`WP_2C_6_10_ACCEPTED_WITH_LIMITATIONS`** | Gate 2C.6 remains accepted with limitations; no Phase 3 |
+| B — L-05 | `WP_2C_6_10_B_ACCEPTED_WITH_LIMITATIONS` | Windows WS complete; Ubuntu blocked at that date |
+
+### 2026-12-22 workspace close and acceptance review
+
+| Platform | fmt | clippy WS | deny | `cargo test --workspace` |
+| :--- | :---: | :---: | :---: | :--- |
+| Windows MSVC 1.100.1 | PASS | PASS | PASS | EXIT 0 — 164 / 0 / 71 |
+| Ubuntu 24.04.1 | PASS | PASS | PASS | EXIT 0 — 168 / 0 / 71 |
+
+**Review recommendation:** retain **`GATE_2C_6_ACCEPTED_WITH_LIMITATIONS`**. L-05 **CLOSED**. L-03 **RISK-ACCEPTED**. Do not start Phase 3. See `GATE_2C_6_FINAL_ACCEPTANCE_REVIEW.md`.

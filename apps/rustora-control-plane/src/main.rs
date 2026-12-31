@@ -23,6 +23,11 @@ use rustora_api::{
     ApiState, ControlPlaneMetaGrpcService, ControlPlaneResourceGrpcService, PgAuditSink,
     apply_worker_mtls_security, build_router, build_worker_mtls_security_from_ca_files, serve_http,
 };
+use rustora_controller::{
+    ConfigMapRefController, ControllerManager, CronJobController, DaemonSetController,
+    DeploymentController, JobController, ManagerConfig, NodeHealthController, ReplicaSetController,
+    StatefulSetController, WorkloadProbeController,
+};
 use rustora_core::{
     BindConfig, ClientCertMode, LogFormat, PlatformInfo, ResourceVersion, ServiceConfig, TlsConfig,
 };
@@ -174,6 +179,14 @@ struct Args {
     #[arg(long, env = "RUSTORA_REQUEST_TIMEOUT_SECS", default_value_t = 30)]
     request_timeout_secs: u64,
 
+    /// Worker heartbeat interval in seconds (`1..=300`, default 10).
+    #[arg(long, env = "RUSTORA_HEARTBEAT_INTERVAL_SECS", default_value_t = 10)]
+    heartbeat_interval_secs: u64,
+
+    /// Heartbeat grace in seconds (`>= 3 * interval`, default 40).
+    #[arg(long, env = "RUSTORA_HEARTBEAT_GRACE_SECS", default_value_t = 40)]
+    heartbeat_grace_secs: u64,
+
     /// PostgreSQL URL for durable security audit persistence (`ADR-029`).
     /// When set, production wiring uses Composite(Tracing, Pg). When unset, tracing-only
     /// remains (dev/test); security-critical paths still fail closed on sink errors.
@@ -190,6 +203,11 @@ struct Args {
 async fn main() -> anyhow::Result<()> {
     ensure_crypto_provider();
     let args = Args::parse();
+    rustora_core::validate_heartbeat_timing(
+        args.heartbeat_interval_secs,
+        args.heartbeat_grace_secs,
+    )
+    .context("invalid heartbeat interval/grace configuration")?;
 
     let instance_id = args
         .instance_id
@@ -327,9 +345,33 @@ async fn main() -> anyhow::Result<()> {
     health.register(etcd_store.clone());
 
     // 2. etcd lease-backed leader election + leadership transition events.
+    let election_name = election_config.election_name.clone();
     let election_handle = LeaderElector::start(&etcd_store, election_config)
         .context("failed to start etcd leader election")?;
     let leadership_rx = election_handle.subscribe();
+
+    let manager_config = ManagerConfig::new(keyspace.clone(), election_name)
+        .context("failed to construct controller manager configuration")?;
+    let mut manager = ControllerManager::new(manager_config);
+    manager.register(Arc::new(ReplicaSetController::new()));
+    manager.register(Arc::new(DeploymentController::new()));
+    manager.register(Arc::new(JobController::new()));
+    manager.register(Arc::new(CronJobController::new()));
+    manager.register(Arc::new(DaemonSetController::new()));
+    manager.register(Arc::new(StatefulSetController::new()));
+    manager.register(Arc::new(ConfigMapRefController::new()));
+    manager.register(Arc::new(WorkloadProbeController::new()));
+    manager.register(Arc::new(NodeHealthController::with_grace_secs(
+        args.heartbeat_grace_secs,
+    )));
+    let (controller_shutdown_tx, controller_shutdown_rx) = watch::channel(false);
+    let controller_task = manager.start(
+        Arc::new(etcd_store.clone()),
+        metrics.clone(),
+        leadership_rx.clone(),
+        controller_shutdown_rx,
+    );
+    tracing::info!("started in-process leader-only controller manager");
 
     {
         let mut watch_rx = election_handle.subscribe();
@@ -436,7 +478,9 @@ async fn main() -> anyhow::Result<()> {
         .with_state_store(Arc::clone(&state_arc), keyspace.clone())
         .with_events(events.clone())
         .with_leadership(leadership_rx.clone())
-        .with_shutdown(sse_shutdown_rx);
+        .with_shutdown(sse_shutdown_rx)
+        .with_heartbeat_policy(args.heartbeat_interval_secs, args.heartbeat_grace_secs)
+        .context("invalid heartbeat interval/grace configuration")?;
     if let Some(ref authn) = authenticator {
         api_state = api_state.with_authenticator(Arc::clone(authn));
     }
@@ -582,6 +626,8 @@ async fn main() -> anyhow::Result<()> {
     if let Some(cache) = revocation_cache {
         cache.stop().await;
     }
+    let _ = controller_shutdown_tx.send(true);
+    let _ = controller_task.await;
     events.shutdown().await;
     election_handle.shutdown().await;
 

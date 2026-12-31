@@ -140,7 +140,7 @@ fn sample_rbac_policy() -> RbacPolicy {
             namespace: "team-a".to_owned(),
             rules: vec![PolicyRule {
                 api_groups: vec!["platform.rustora.io".to_owned()],
-                resources: vec!["workloads".to_owned()],
+                resources: vec!["widgets".to_owned()],
                 verbs: vec![
                     Action::Create,
                     Action::Get,
@@ -245,7 +245,7 @@ async fn rest_crud_security_rbac_audit_events_and_metrics_end_to_end()
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1alpha1/namespaces/team-a/resources/workloads")
+                .uri("/api/v1alpha1/namespaces/team-a/resources/widgets")
                 .body(Body::empty())?,
         )
         .await?;
@@ -257,7 +257,7 @@ async fn rest_crud_security_rbac_audit_events_and_metrics_end_to_end()
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1alpha1/namespaces/team-a/resources/workloads")
+                .uri("/api/v1alpha1/namespaces/team-a/resources/widgets")
                 .header(http::header::AUTHORIZATION, format!("Bearer {expired_jwt}"))
                 .body(Body::empty())?,
         )
@@ -270,7 +270,7 @@ async fn rest_crud_security_rbac_audit_events_and_metrics_end_to_end()
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1alpha1/namespaces/team-a/resources/workloads")
+                .uri("/api/v1alpha1/namespaces/team-a/resources/widgets")
                 .header(http::header::AUTHORIZATION, format!("Bearer {bob_jwt}"))
                 .body(Body::empty())?,
         )
@@ -291,7 +291,7 @@ async fn rest_crud_security_rbac_audit_events_and_metrics_end_to_end()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/v1alpha1/namespaces/team-b/resources/workloads")
+                .uri("/api/v1alpha1/namespaces/team-b/resources/widgets")
                 .header(http::header::AUTHORIZATION, format!("Bearer {alice_jwt}"))
                 .header(http::header::CONTENT_TYPE, "application/json")
                 .body(Body::from(create_payload.clone()))?,
@@ -305,7 +305,7 @@ async fn rest_crud_security_rbac_audit_events_and_metrics_end_to_end()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/v1alpha1/namespaces/team-a/resources/workloads")
+                .uri("/api/v1alpha1/namespaces/team-a/resources/widgets")
                 .header(http::header::AUTHORIZATION, format!("Bearer {alice_jwt}"))
                 .header(http::header::CONTENT_TYPE, "application/json")
                 .header("x-request-id", "corr-create-001")
@@ -326,7 +326,7 @@ async fn rest_crud_security_rbac_audit_events_and_metrics_end_to_end()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/v1alpha1/namespaces/team-a/resources/workloads")
+                .uri("/api/v1alpha1/namespaces/team-a/resources/widgets")
                 .header(http::header::AUTHORIZATION, format!("Bearer {alice_jwt}"))
                 .header(http::header::CONTENT_TYPE, "application/json")
                 .body(Body::from(create_payload))?,
@@ -339,7 +339,7 @@ async fn rest_crud_security_rbac_audit_events_and_metrics_end_to_end()
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1alpha1/namespaces/team-a/resources/workloads")
+                .uri("/api/v1alpha1/namespaces/team-a/resources/widgets")
                 .header(http::header::AUTHORIZATION, format!("Bearer {alice_jwt}"))
                 .body(Body::empty())?,
         )
@@ -362,7 +362,7 @@ async fn rest_crud_security_rbac_audit_events_and_metrics_end_to_end()
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/api/v1alpha1/namespaces/team-a/resources/workloads/checkout-api")
+                .uri("/api/v1alpha1/namespaces/team-a/resources/widgets/checkout-api")
                 .header(http::header::AUTHORIZATION, format!("Bearer {alice_jwt}"))
                 .header(http::header::CONTENT_TYPE, "application/json")
                 .body(Body::from(stale_update))?,
@@ -382,7 +382,7 @@ async fn rest_crud_security_rbac_audit_events_and_metrics_end_to_end()
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/api/v1alpha1/namespaces/team-a/resources/workloads/checkout-api")
+                .uri("/api/v1alpha1/namespaces/team-a/resources/widgets/checkout-api")
                 .header(http::header::AUTHORIZATION, format!("Bearer {alice_jwt}"))
                 .header(http::header::CONTENT_TYPE, "application/json")
                 .header("x-request-id", "corr-update-002")
@@ -403,7 +403,7 @@ async fn rest_crud_security_rbac_audit_events_and_metrics_end_to_end()
             Request::builder()
                 .method("DELETE")
                 .uri(format!(
-                    "/api/v1alpha1/namespaces/team-a/resources/workloads/checkout-api?resourceVersion={rv2}"
+                    "/api/v1alpha1/namespaces/team-a/resources/widgets/checkout-api?resourceVersion={rv2}"
                 ))
                 .header(http::header::AUTHORIZATION, format!("Bearer {alice_jwt}"))
                 .header("x-request-id", "corr-delete-003")
@@ -493,7 +493,7 @@ async fn rest_sse_watch_stream_over_real_http_and_etcd() -> Result<(), Box<dyn s
     let client = reqwest::Client::new();
     let watch_resp = client
         .get(format!(
-            "http://{addr}/api/v1alpha1/namespaces/team-a/watch/workloads"
+            "http://{addr}/api/v1alpha1/namespaces/team-a/watch/widgets"
         ))
         .bearer_auth(&alice_jwt)
         .send()
@@ -503,7 +503,7 @@ async fn rest_sse_watch_stream_over_real_http_and_etcd() -> Result<(), Box<dyn s
     // Mutate a resource over REST while SSE watch is active.
     let create_resp = client
         .post(format!(
-            "http://{addr}/api/v1alpha1/namespaces/team-a/resources/workloads"
+            "http://{addr}/api/v1alpha1/namespaces/team-a/resources/widgets"
         ))
         .bearer_auth(&alice_jwt)
         .json(&json!({
@@ -569,7 +569,7 @@ async fn grpc_resource_service_enforces_oidc_rbac_and_persists_to_etcd()
     let Err(unauth_err) = grpc_svc
         .get_resource(tonic::Request::new(GetResourceRequest {
             api_group: "platform.rustora.io".to_owned(),
-            resource_plural: "workloads".to_owned(),
+            resource_plural: "widgets".to_owned(),
             namespace: "team-a".to_owned(),
             name: "grpc-app".to_owned(),
         }))
@@ -583,7 +583,7 @@ async fn grpc_resource_service_enforces_oidc_rbac_and_persists_to_etcd()
     let bob_jwt = oidc.issue_token("bob@rustora.io", &[], PrincipalKind::HumanOidc, 300)?;
     let mut denied_req = tonic::Request::new(GetResourceRequest {
         api_group: "platform.rustora.io".to_owned(),
-        resource_plural: "workloads".to_owned(),
+        resource_plural: "widgets".to_owned(),
         namespace: "team-a".to_owned(),
         name: "grpc-app".to_owned(),
     });
@@ -605,7 +605,7 @@ async fn grpc_resource_service_enforces_oidc_rbac_and_persists_to_etcd()
 
     let mut create_req = tonic::Request::new(CreateResourceRequest {
         api_group: "platform.rustora.io".to_owned(),
-        resource_plural: "workloads".to_owned(),
+        resource_plural: "widgets".to_owned(),
         namespace: "team-a".to_owned(),
         name: "grpc-app".to_owned(),
         payload_json: br#"{"replicas":2}"#.to_vec(),
@@ -619,7 +619,7 @@ async fn grpc_resource_service_enforces_oidc_rbac_and_persists_to_etcd()
 
     let mut list_req = tonic::Request::new(ListResourcesRequest {
         api_group: "platform.rustora.io".to_owned(),
-        resource_plural: "workloads".to_owned(),
+        resource_plural: "widgets".to_owned(),
         namespace: "team-a".to_owned(),
         limit: 50,
     });
@@ -631,7 +631,7 @@ async fn grpc_resource_service_enforces_oidc_rbac_and_persists_to_etcd()
 
     let mut update_req = tonic::Request::new(UpdateResourceRequest {
         api_group: "platform.rustora.io".to_owned(),
-        resource_plural: "workloads".to_owned(),
+        resource_plural: "widgets".to_owned(),
         namespace: "team-a".to_owned(),
         name: "grpc-app".to_owned(),
         expected_resource_version: created.resource_version,
@@ -645,7 +645,7 @@ async fn grpc_resource_service_enforces_oidc_rbac_and_persists_to_etcd()
 
     let mut del_req = tonic::Request::new(DeleteResourceRequest {
         api_group: "platform.rustora.io".to_owned(),
-        resource_plural: "workloads".to_owned(),
+        resource_plural: "widgets".to_owned(),
         namespace: "team-a".to_owned(),
         name: "grpc-app".to_owned(),
         expected_resource_version: updated.resource_version,
@@ -947,7 +947,7 @@ async fn active_sse_watch_stream_shuts_down_cleanly_without_hanging()
     let client = reqwest::Client::new();
     let watch_resp = client
         .get(format!(
-            "http://{addr}/api/v1alpha1/namespaces/team-a/watch/workloads"
+            "http://{addr}/api/v1alpha1/namespaces/team-a/watch/widgets"
         ))
         .bearer_auth(&alice_jwt)
         .send()
@@ -1076,7 +1076,7 @@ async fn unauthenticated_malformed_write_returns_401_before_validation()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/v1alpha1/namespaces/team-a/resources/workloads")
+                .uri("/api/v1alpha1/namespaces/team-a/resources/widgets")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({

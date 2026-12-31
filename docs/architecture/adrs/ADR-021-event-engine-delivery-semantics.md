@@ -43,3 +43,20 @@ Control-plane state mutations must emit structured, correlated resource change e
 ## 6. Validation Evidence
 
 - Integration tests verify ordered per-key delivery, transient-failure retry & recovery with backoff, permanent-failure dead-lettering, multi-consumer isolation, and correlation ID propagation.
+
+---
+
+## Review R1 — Controllers before Phase 3 (2026-12-22) [Append-Only]
+
+**Status:** Proposed review. Historical §§1–6 above are **not rewritten**. ADR-021 remains Accepted (Phase 1). Review Date already required a check before Phase 3 Controllers.
+
+ADR-021 §4 already records that in-process queues do not survive process restart and that durable replay is provided by etcd watch from last checkpointed `resource_version`.
+
+**Proposed (not approved)** under ADR-034:
+
+- Event Engine may wake a controller.
+- Event Engine is **not** authoritative state and **not** the recovery source after CP restart or compaction.
+- Controllers recover with `list_page` then `watch(listRV+1)` from etcd.
+- Controllers must not treat PostgreSQL or worker checkpoints as SoT.
+
+No Event Engine code is changed by this review. No amendment to delivery semantics is proposed.

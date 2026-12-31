@@ -54,3 +54,29 @@ RUSTORA exposes both external REST APIs (including future Kubernetes-compatible 
 ## 6. Validation Evidence
 
 - `api/openapi/v1alpha1/platform.openapi.yaml` and `api/proto/rustora/v1alpha1/control_plane.proto` exist and are compiled/validated in workspace build and unit tests.
+
+---
+
+## Review R1 — Phase 3 typed contracts and 501 honesty (2026-12-22) [Append-Only]
+
+**Status:** Proposed review. Historical §§1–6 above are **not rewritten**. ADR-014 remains Accepted Foundation.
+
+Source inspection at `59ae98a`:
+
+- Native REST remains `/api/v1alpha1` generic untyped CRUD. No `/api/v1` or `/apis/` routes.
+- Worker register/heartbeat/workload handlers return HTTP 501 after mTLS authz (`worker_routes.rs`, `GATE_2D_DEFERRED`).
+- OpenAPI currently documents HTTP **200** for worker list/watch/status (`platform.openapi.yaml`), which disagrees with runtime 501.
+- Compatibility discovery remains `unverified-foundation`.
+
+**Proposed (not approved)** under ADR-032 / OD-P3-13 / OD-P3-17:
+
+- Phase 3 catalog kinds use native `*.rustora.io` `apiVersion` values and typed routes.
+- Catalog plurals are rejected on generic `/resources/{plural}`.
+- OpenAPI must document 501 until worker business handlers exist.
+- No Kubernetes compatibility claim.
+
+This review does not amend ADR-014’s Kubernetes-path separation. UD-01 remains OPEN. OpenAPI files are not changed in WP-P3-00.
+
+## Review R2 — Phase 3 architecture approval and WP-P3-02 contracts (2026-12-22) [Append-Only]
+
+Historical Review R1 is retained. After the Phase 3 architecture approval, ADR-032 / OD-P3-13 / OD-P3-17 are approved. WP-P3-02 publishes typed catalog contracts and documents HTTP 501 on unimplemented worker and typed catalog routes. Live generic plural cutoff remains WP-P3-04. ADR-014 remains Accepted Foundation. UD-01 remains OPEN. No `/api/v1` claim is made.

@@ -70,3 +70,30 @@ rustora-core
 
 - Gate 2A: ADR approved and documented before creating `crates/rustora-node-agent`.
 - Gate 2B–2H: Verified via `cargo tree -p rustora-agent` (proving zero `etcd-client` / `rustora-state` / PostgreSQL dependencies), unit tests, real `etcd` + real Linux `containerd` multi-node tests, and `cargo clippy --workspace --all-targets -- -D warnings`.
+
+---
+
+## Review R1 — Controller and agent boundaries before workload controllers (2026-12-22) [Append-Only]
+
+**Status:** Proposed review. Historical §§1–6 above are **not rewritten**. ADR-022 remains Accepted (Phase 2 — Gate 2A). Review Date already required a check before Phase 3 Workload Controllers.
+
+Source inspection at `59ae98a` vs ADR-022 planned modules:
+
+- Present agent modules: `config`, `credentials`, `daemon`, `diagnostics`, `executor`, `state`.
+- Absent: `client.rs` live workload consume, `reconciler.rs`, CRI execution path.
+- Worker business routes remain 501 (`GATE_2D_DEFERRED`).
+- ADR-022 §6 evidence language that “Gate 2B–2H” were verified is **not** treated as source truth. Gates 2D–2H are not started in source. This review does not rewrite that historical evidence sentence.
+
+Hard invariants that remain in force:
+
+- Worker agent MUST NEVER depend on `rustora-state`, `etcd-client`, PostgreSQL, or (proposed) `rustora-controller`.
+- Workers hold no etcd credentials.
+- `--grpc-bind` stays loopback until leftover transport work is separately authorized (OD-P3-12).
+
+**Proposed (not approved):**
+
+- ADR-033 keeps controllers on the control plane; the agent still talks HTTPS+mTLS only.
+- ADR-037 defers long-lived worker SSE watch until CONN-08 policy is approved. ADR-022 `client.rs` planned SSE watch is therefore **not** implemented by Phase 3 default.
+- Phase 3 must not claim worker execution.
+
+No agent crate change is authorized by this review.

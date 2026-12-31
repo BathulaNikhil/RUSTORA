@@ -1,6 +1,9 @@
 //! Versioned etcd keyspace layout and key validation (`03-TECHNICAL-SPECIFICATIONS.md` §4.1).
 
-use rustora_core::{Result, RustoraError, validate_dns_label, validate_dns_subdomain};
+use rustora_core::{
+    CatalogEntry, Result, RustoraError, catalog_by_kind, reject_forbidden_catalog_key,
+    validate_dns_label, validate_dns_subdomain,
+};
 
 /// Initial authoritative keyspace schema prefix version.
 pub const KEYSPACE_SCHEMA_VERSION: &str = "v1";
@@ -105,6 +108,68 @@ impl Keyspace {
         };
         Ok(prefix)
     }
+
+    /// Builds the approved ADR-032 catalog key. Generic Phase 1 keys remain on [`Self::resource_key`].
+    pub fn catalog_resource_key(
+        &self,
+        kind: &str,
+        namespace: Option<&str>,
+        name: &str,
+    ) -> Result<ResourceKey> {
+        let entry = catalog_by_kind(kind).ok_or_else(|| {
+            RustoraError::invalid_argument("unknown catalog kind").with_detail("kind", kind)
+        })?;
+        self.catalog_resource_key_for(*entry, namespace, name)
+    }
+
+    /// Builds a catalog key from an approved entry and rejects forbidden prefixes.
+    ///
+    /// Default `/rustora` keyspaces keep the ADR-032 `/rustora/v1/...` layout. Isolated
+    /// test keyspaces rewrite the same group/plural/namespace/name suffix under their root.
+    pub fn catalog_resource_key_for(
+        &self,
+        entry: CatalogEntry,
+        namespace: Option<&str>,
+        name: &str,
+    ) -> Result<ResourceKey> {
+        let canonical = entry.etcd_key(namespace, name)?;
+        reject_forbidden_catalog_key(&canonical)?;
+        let suffix = canonical.strip_prefix("/rustora/v1/").ok_or_else(|| {
+            RustoraError::invalid_argument("catalog key is missing the ADR-032 canonical prefix")
+                .with_detail("key", canonical.clone())
+        })?;
+        let key = format!("{}/{}/{}", self.root_prefix, self.schema_version, suffix);
+        Ok(ResourceKey(key))
+    }
+
+    /// Builds the ADR-019 leader election key for the given election name.
+    pub fn leader_election_key(&self, election_name: &str) -> Result<ResourceKey> {
+        self.resource_key("coordination.rustora.io", "leaders", None, election_name)
+    }
+
+    /// Prefix for listing or watching a namespaced catalog collection.
+    pub fn catalog_collection_prefix(
+        &self,
+        entry: CatalogEntry,
+        namespace: &str,
+    ) -> Result<String> {
+        validate_dns_label(namespace, "namespace")?;
+        Ok(format!(
+            "{}/{}/{}/{}/namespaces/{namespace}/",
+            self.root_prefix, self.schema_version, entry.group, entry.plural
+        ))
+    }
+
+    /// Prefix covering every namespace of one approved catalog kind.
+    pub fn catalog_kind_prefix(&self, kind: &str) -> Result<String> {
+        let entry = catalog_by_kind(kind).ok_or_else(|| {
+            RustoraError::invalid_argument("unknown catalog kind").with_detail("kind", kind)
+        })?;
+        Ok(format!(
+            "{}/{}/{}/{}/",
+            self.root_prefix, self.schema_version, entry.group, entry.plural
+        ))
+    }
 }
 
 /// Validated canonical etcd storage key.
@@ -149,5 +214,41 @@ mod tests {
             ks.resource_key("platform.rustora.io", "pods", Some("../escape"), "a")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn catalog_keys_match_adr_032_and_reject_forbidden_plurals() -> Result<()> {
+        let ks = Keyspace::default_rustora();
+        let workload = ks.catalog_resource_key("Workload", Some("prod"), "web")?;
+        assert_eq!(
+            workload.as_str(),
+            "/rustora/v1/workloads.rustora.io/workloads/namespaces/prod/web"
+        );
+        let assigned = ks.catalog_resource_key("NodeWorkload", Some("prod"), "web-0")?;
+        assert_eq!(
+            assigned.as_str(),
+            "/rustora/v1/nodes.rustora.io/nodeworkloads/namespaces/prod/web-0"
+        );
+        assert!(ks.catalog_resource_key("Pod", Some("prod"), "web").is_err());
+        assert!(ks.catalog_resource_key("Workload", None, "web").is_err());
+        assert!(ks.catalog_resource_key("Node", None, "worker-01").is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_keys_honor_isolated_keyspace_prefix() -> Result<()> {
+        let ks = Keyspace::new("/rustora-test-catalog")?;
+        let workload = ks.catalog_resource_key("Workload", Some("prod"), "web")?;
+        assert_eq!(
+            workload.as_str(),
+            "/rustora-test-catalog/v1/workloads.rustora.io/workloads/namespaces/prod/web"
+        );
+        let entry = rustora_core::catalog_by_kind("Workload")
+            .ok_or_else(|| RustoraError::internal("Workload catalog entry is required"))?;
+        assert_eq!(
+            ks.catalog_collection_prefix(*entry, "prod")?,
+            "/rustora-test-catalog/v1/workloads.rustora.io/workloads/namespaces/prod/"
+        );
+        Ok(())
     }
 }

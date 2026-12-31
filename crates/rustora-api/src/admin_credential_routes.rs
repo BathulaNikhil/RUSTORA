@@ -154,6 +154,27 @@ async fn handle_revoke_credentials(
         .await
     {
         Ok(result) => {
+            if let Ok(store) = crate::rest::require_state_store(&state) {
+                let mut outstanding = result.revoked_serials.clone();
+                outstanding.push(body.serial_hex.clone());
+                if let Ok(Some(issued)) = svc.get_issued_certificate_record(&body.serial_hex).await
+                    && let Ok(Some(enrollment)) =
+                        svc.get_enrollment_record(issued.enrollment_id).await
+                {
+                    outstanding.extend(enrollment.issued_serial_hex);
+                    outstanding.extend(enrollment.previous_serial_hex);
+                }
+                if let Err(err) = crate::node_store::revoke_node_if_present(
+                    store.clone(),
+                    &state.keyspace,
+                    &name,
+                    &outstanding,
+                )
+                .await
+                {
+                    return error_response(&state, "POST", route, started, request_id, &err);
+                }
+            }
             let status = StatusCode::OK;
             record_response_metrics(&state, "POST", route, status, started, None);
             (

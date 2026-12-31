@@ -8,7 +8,20 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{Result, RustoraError};
-use crate::resource::{Condition, ResourceVersion, validate_dns_label, validate_dns_subdomain};
+use crate::resource::{
+    Condition, ObjectMeta, ResourceVersion, TypeMeta, validate_dns_label, validate_dns_subdomain,
+};
+
+/// Native Node `apiVersion` (`nodes.rustora.io/v1alpha1`).
+pub const NODE_API_VERSION: &str = "nodes.rustora.io/v1alpha1";
+/// Native Node kind.
+pub const NODE_OBJECT_KIND: &str = "Node";
+/// Approved default heartbeat interval in seconds.
+pub const DEFAULT_HEARTBEAT_INTERVAL_SECS: u64 = 10;
+/// Approved default heartbeat grace in seconds (`>= 3 * interval`).
+pub const DEFAULT_HEARTBEAT_GRACE_SECS: u64 = 40;
+/// Bounded CAS retries for Node mutations.
+pub const NODE_CAS_MAX_ATTEMPTS: u32 = 8;
 
 /// High-level lifecycle phase of an enrolled RUSTORA worker node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -255,10 +268,39 @@ pub struct NodeStatus {
     pub allocatable: NodeResources,
     #[serde(default)]
     pub conditions: Vec<Condition>,
-    pub last_heartbeat_time: Timestamp,
+    #[serde(default, deserialize_with = "deserialize_lenient_heartbeat_time")]
+    pub last_heartbeat_time: Option<Timestamp>,
     pub last_transition_time: Timestamp,
     #[serde(default)]
     pub running_containers: u32,
+    /// Server-computed heartbeat liveness. Never trusted from a worker boolean.
+    #[serde(default)]
+    pub heartbeat_live: bool,
+    /// Server time when the Node entered `Revoked`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<Timestamp>,
+    /// Certificate serials that were outstanding when the Node was revoked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub serials_outstanding_at_revocation: Vec<String>,
+}
+
+/// Authoritative stored Node object (`G2D-PRE-02`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Node {
+    #[serde(flatten)]
+    pub type_meta: TypeMeta,
+    pub metadata: ObjectMeta,
+    pub spec: NodeSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<NodeStatus>,
+}
+
+/// Successful registration result, including whether the Node was newly created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeRegistrationOutcome {
+    pub node: Node,
+    pub created: bool,
 }
 
 /// Request body sent by an mTLS-authenticated worker on initial registration or reconnection.
@@ -329,6 +371,376 @@ pub struct NodeHeartbeatResponse {
     pub server_time: Timestamp,
 }
 
+/// Validates approved heartbeat interval/grace bounds.
+pub fn validate_heartbeat_timing(interval_secs: u64, grace_secs: u64) -> Result<()> {
+    if !(1..=300).contains(&interval_secs) {
+        return Err(RustoraError::invalid_argument("invalid heartbeat interval")
+            .with_detail("heartbeatIntervalSecs", "must be between 1 and 300"));
+    }
+    let minimum_grace = interval_secs.saturating_mul(3);
+    if grace_secs < minimum_grace {
+        return Err(
+            RustoraError::invalid_argument("invalid heartbeat grace").with_detail(
+                "heartbeatGraceSecs",
+                format!("must be >= 3 * heartbeatIntervalSecs ({minimum_grace})"),
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// Returns true when `last` is present and within the grace window of `now`.
+/// Missing or invalid stored timestamps are stale (`G2D-PRE-06`).
+#[must_use]
+pub fn heartbeat_is_fresh(now: Timestamp, last: Option<Timestamp>, grace_secs: u64) -> bool {
+    let Some(last) = last else {
+        return false;
+    };
+    let age = now.as_second().saturating_sub(last.as_second());
+    age >= 0 && u64::try_from(age).is_ok_and(|secs| secs <= grace_secs)
+}
+
+fn deserialize_lenient_heartbeat_time<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Timestamp>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct TimestampVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for TimestampVisitor {
+        type Value = Option<Timestamp>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an RFC 3339 heartbeat timestamp or null")
+        }
+
+        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2>(self, deserializer: D2) -> std::result::Result<Self::Value, D2::Error>
+        where
+            D2: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
+            Ok(value.parse().ok())
+        }
+    }
+
+    deserializer.deserialize_option(TimestampVisitor)
+}
+
+/// Native Node type metadata.
+#[must_use]
+pub fn node_type_meta() -> TypeMeta {
+    TypeMeta {
+        api_version: NODE_API_VERSION.to_owned(),
+        kind: NODE_OBJECT_KIND.to_owned(),
+    }
+}
+
+/// Validates a stored Node envelope.
+pub fn validate_node_stored(node: &Node) -> Result<()> {
+    if node.type_meta.api_version != NODE_API_VERSION || node.type_meta.kind != NODE_OBJECT_KIND {
+        return Err(RustoraError::invalid_argument("invalid Node type metadata")
+            .with_detail("kind", "must be nodes.rustora.io/v1alpha1 Node"));
+    }
+    validate_dns_subdomain(&node.metadata.name, "metadata.name")?;
+    if node.metadata.namespace.is_some() {
+        return Err(
+            RustoraError::invalid_argument("cluster Node must not have a namespace")
+                .with_detail("metadata.namespace", "must be absent"),
+        );
+    }
+    if node.spec.node_uid.is_nil() {
+        return Err(
+            RustoraError::invalid_argument("invalid Node UID").with_detail("spec.nodeUid", "nil")
+        );
+    }
+    if node.metadata.uid != node.spec.node_uid {
+        return Err(
+            RustoraError::invalid_argument("Node metadata.uid must equal spec.nodeUid")
+                .with_detail("metadata.uid", "must match spec.nodeUid"),
+        );
+    }
+    node.metadata.validate_write()?;
+    Ok(())
+}
+
+fn require_status(node: &Node) -> Result<&NodeStatus> {
+    node.status
+        .as_ref()
+        .ok_or_else(|| RustoraError::internal("stored Node is missing status"))
+}
+
+fn reject_revoked(node: &Node) -> Result<()> {
+    if require_status(node)?.phase == NodePhase::Revoked {
+        return Err(RustoraError::conflict("node is revoked")
+            .with_detail("status.phase", "Revoked nodes cannot be mutated by workers"));
+    }
+    Ok(())
+}
+
+/// Builds a newly registered Node in `Pending` with server timestamps.
+pub fn create_registered_node(
+    name: &str,
+    session_uid: Uuid,
+    serial_hex: Option<String>,
+    input: &NodeRegistrationInput,
+    now: Timestamp,
+) -> Result<Node> {
+    validate_dns_subdomain(name, "metadata.name")?;
+    input.validate()?;
+    if input.node_uid != session_uid {
+        return Err(RustoraError::permission_denied(
+            "registration nodeUid does not match certificate identity",
+        )
+        .with_detail("nodeUid", "must match the authenticated worker identity"));
+    }
+    let mut metadata = ObjectMeta::new(name, None)?;
+    metadata.uid = session_uid;
+    metadata.labels = input.labels.clone();
+    metadata.annotations = input.annotations.clone();
+    let node = Node {
+        type_meta: node_type_meta(),
+        metadata,
+        spec: NodeSpec {
+            node_uid: session_uid,
+            unschedulable: false,
+            enrollment_serial_hex: serial_hex,
+        },
+        status: Some(NodeStatus {
+            phase: NodePhase::Pending,
+            system_info: input.system_info.clone(),
+            capacity: input.capacity,
+            allocatable: input.allocatable,
+            conditions: input.conditions.clone(),
+            last_heartbeat_time: Some(now),
+            last_transition_time: now,
+            running_containers: 0,
+            heartbeat_live: true,
+            revoked_at: None,
+            serials_outstanding_at_revocation: Vec::new(),
+        }),
+    };
+    validate_node_stored(&node)?;
+    Ok(node)
+}
+
+/// Applies an idempotent same-UID reconnect. Identity fields stay immutable.
+pub fn reconnect_registered_node(
+    existing: &Node,
+    session_uid: Uuid,
+    serial_hex: Option<String>,
+    input: &NodeRegistrationInput,
+    now: Timestamp,
+) -> Result<Node> {
+    input.validate()?;
+    validate_node_stored(existing)?;
+    reject_revoked(existing)?;
+    if existing.spec.node_uid != session_uid || input.node_uid != session_uid {
+        return Err(
+            RustoraError::conflict("node name is bound to a different node_uid")
+                .with_detail("nodeUid", "must match the existing Node identity"),
+        );
+    }
+    let mut next = existing.clone();
+    next.metadata.labels = input.labels.clone();
+    next.metadata.annotations = input.annotations.clone();
+    next.spec.enrollment_serial_hex = serial_hex.or(existing.spec.enrollment_serial_hex.clone());
+    let status = next
+        .status
+        .as_mut()
+        .ok_or_else(|| RustoraError::internal("stored Node is missing status"))?;
+    let previous_phase = status.phase;
+    status.system_info = input.system_info.clone();
+    status.capacity = input.capacity;
+    status.allocatable = input.allocatable;
+    status.conditions.clone_from(&input.conditions);
+    status.last_heartbeat_time = Some(now);
+    status.heartbeat_live = true;
+    if previous_phase != NodePhase::Pending
+        && previous_phase != NodePhase::Ready
+        && previous_phase != NodePhase::NotReady
+    {
+        status.phase = NodePhase::Pending;
+        status.last_transition_time = now;
+    }
+    validate_node_stored(&next)?;
+    Ok(next)
+}
+
+/// Applies an authenticated heartbeat. Protected identity and phase ownership stay server-side.
+pub fn apply_node_heartbeat(
+    existing: &Node,
+    session_uid: Uuid,
+    input: &NodeHeartbeatInput,
+    now: Timestamp,
+) -> Result<Node> {
+    input.validate()?;
+    validate_node_stored(existing)?;
+    reject_revoked(existing)?;
+    if existing.spec.node_uid != session_uid || input.node_uid != session_uid {
+        return Err(RustoraError::conflict(
+            "heartbeat nodeUid does not match registered Node identity",
+        )
+        .with_detail("nodeUid", "must match the registered Node UID"));
+    }
+    let mut next = existing.clone();
+    let status = next
+        .status
+        .as_mut()
+        .ok_or_else(|| RustoraError::internal("stored Node is missing status"))?;
+    status.capacity = input.capacity;
+    status.allocatable = input.allocatable;
+    status.conditions.clone_from(&input.conditions);
+    status.running_containers = input.running_containers;
+    status.last_heartbeat_time = Some(now);
+    status.heartbeat_live = true;
+    if status.phase == NodePhase::Unknown {
+        status.phase = NodePhase::Pending;
+        status.last_transition_time = now;
+    }
+    validate_node_stored(&next)?;
+    Ok(next)
+}
+
+/// Marks a non-revoked Node `Unknown` when its heartbeat is stale.
+pub fn apply_stale_node_health(
+    existing: &Node,
+    now: Timestamp,
+    grace_secs: u64,
+) -> Result<Option<Node>> {
+    validate_node_stored(existing)?;
+    let status = require_status(existing)?;
+    if status.phase == NodePhase::Revoked {
+        return Ok(None);
+    }
+    if heartbeat_is_fresh(now, status.last_heartbeat_time, grace_secs) {
+        return Ok(None);
+    }
+    if status.phase == NodePhase::Unknown && !status.heartbeat_live {
+        return Ok(None);
+    }
+    let mut next = existing.clone();
+    let status = next
+        .status
+        .as_mut()
+        .ok_or_else(|| RustoraError::internal("stored Node is missing status"))?;
+    status.phase = NodePhase::Unknown;
+    status.heartbeat_live = false;
+    status.last_transition_time = now;
+    validate_node_stored(&next)?;
+    Ok(Some(next))
+}
+
+/// Marks an existing Node `Revoked`. Missing objects are not created.
+pub fn mark_node_revoked(existing: &Node, now: Timestamp) -> Result<Node> {
+    validate_node_stored(existing)?;
+    let mut next = existing.clone();
+    let status = next
+        .status
+        .as_mut()
+        .ok_or_else(|| RustoraError::internal("stored Node is missing status"))?;
+    if status.phase != NodePhase::Revoked {
+        status.phase = NodePhase::Revoked;
+        status.last_transition_time = now;
+        status.revoked_at = Some(now);
+    } else if status.revoked_at.is_none() {
+        status.revoked_at = Some(status.last_transition_time);
+    }
+    status.heartbeat_live = false;
+    if let Some(serial) = next.spec.enrollment_serial_hex.clone() {
+        record_outstanding_serial(status, &serial);
+    }
+    validate_node_stored(&next)?;
+    Ok(next)
+}
+
+/// Records a certificate serial that was outstanding at Node revocation.
+pub fn record_outstanding_serial(status: &mut NodeStatus, serial_hex: &str) {
+    if serial_hex.is_empty() {
+        return;
+    }
+    if !status
+        .serials_outstanding_at_revocation
+        .iter()
+        .any(|existing| existing == serial_hex)
+    {
+        status
+            .serials_outstanding_at_revocation
+            .push(serial_hex.to_owned());
+    }
+}
+
+/// After Gate 2C.6 re-enrollment, a bound UID may return a revoked tombstone to `Pending`.
+pub fn reregister_after_revocation(
+    existing: &Node,
+    session_uid: Uuid,
+    serial_hex: Option<String>,
+    input: &NodeRegistrationInput,
+    now: Timestamp,
+) -> Result<Node> {
+    input.validate()?;
+    validate_node_stored(existing)?;
+    if existing.spec.node_uid != session_uid || input.node_uid != session_uid {
+        return Err(
+            RustoraError::conflict("node name is bound to a different node_uid")
+                .with_detail("nodeUid", "must match the existing Node identity"),
+        );
+    }
+    if require_status(existing)?.phase != NodePhase::Revoked {
+        return reconnect_registered_node(existing, session_uid, serial_hex, input, now);
+    }
+    let mut next = existing.clone();
+    next.metadata.labels = input.labels.clone();
+    next.metadata.annotations = input.annotations.clone();
+    next.spec.enrollment_serial_hex = serial_hex;
+    let status = next
+        .status
+        .as_mut()
+        .ok_or_else(|| RustoraError::internal("stored Node is missing status"))?;
+    status.phase = NodePhase::Pending;
+    status.system_info = input.system_info.clone();
+    status.capacity = input.capacity;
+    status.allocatable = input.allocatable;
+    status.conditions.clone_from(&input.conditions);
+    status.last_heartbeat_time = Some(now);
+    status.last_transition_time = now;
+    status.heartbeat_live = true;
+    status.revoked_at = None;
+    status.serials_outstanding_at_revocation.clear();
+    validate_node_stored(&next)?;
+    Ok(next)
+}
+
+/// Builds the typed heartbeat response from stored state and server clock.
+#[must_use]
+pub fn heartbeat_response(
+    node: &Node,
+    resource_version: ResourceVersion,
+    next_heartbeat_secs: u64,
+    server_time: Timestamp,
+) -> NodeHeartbeatResponse {
+    NodeHeartbeatResponse {
+        phase: node
+            .status
+            .as_ref()
+            .map_or(NodePhase::Unknown, |status| status.phase),
+        resource_version,
+        next_heartbeat_secs,
+        server_time,
+    }
+}
+
 /// Lifecycle state of a worker node enrollment request (`ADR-023`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EnrollmentState {
@@ -349,8 +761,9 @@ pub enum RestartPolicy {
 }
 
 /// Lifecycle phase of a node-assigned container workload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NodeWorkloadPhase {
+    #[default]
     Pending,
     Pulling,
     Running,
@@ -361,7 +774,7 @@ pub enum NodeWorkloadPhase {
 
 /// Declarative specification of a single OCI container inside a Phase 2 `NodeWorkload`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContainerSpec {
     pub name: String,
     pub image: String,
@@ -377,6 +790,14 @@ pub struct ContainerSpec {
     pub cpu_limit_millicores: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_limit_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config_map_key_refs: BTreeMap<String, crate::configmap::ConfigMapKeyRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liveness_probe: Option<crate::probe::ProbeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readiness_probe: Option<crate::probe::ProbeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_probe: Option<crate::probe::ProbeSpec>,
 }
 
 impl ContainerSpec {
@@ -425,6 +846,7 @@ impl ContainerSpec {
                 ),
             );
         }
+        self.validate_config_and_probes()?;
         if self.env.len() > 128 {
             return Err(
                 RustoraError::invalid_argument("invalid container env").with_detail(
@@ -462,11 +884,44 @@ impl ContainerSpec {
         }
         Ok(())
     }
+
+    fn validate_config_and_probes(&self) -> Result<()> {
+        if self.config_map_key_refs.len() > 128 {
+            return Err(
+                RustoraError::invalid_argument("invalid container configMapKeyRefs").with_detail(
+                    "container.configMapKeyRefs",
+                    "must contain at most 128 references",
+                ),
+            );
+        }
+        for (name, key_ref) in &self.config_map_key_refs {
+            if name.trim().is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+                return Err(
+                    RustoraError::invalid_argument("invalid container configMapKeyRefs")
+                        .with_detail(
+                            "container.configMapKeyRefs",
+                            "environment names must be bounded",
+                        ),
+                );
+            }
+            key_ref.validate()?;
+        }
+        if let Some(probe) = &self.liveness_probe {
+            probe.validate("container.livenessProbe")?;
+        }
+        if let Some(probe) = &self.readiness_probe {
+            probe.validate("container.readinessProbe")?;
+        }
+        if let Some(probe) = &self.startup_probe {
+            probe.validate("container.startupProbe")?;
+        }
+        Ok(())
+    }
 }
 
 /// Phase 2 node-assigned workload specification executed by `rustora-node-agent`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeWorkloadSpec {
     pub node_name: String,
     pub containers: Vec<ContainerSpec>,
@@ -523,8 +978,8 @@ pub struct ContainerObservedState {
 }
 
 /// Observed execution status of a `NodeWorkload` reported to the control plane.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeWorkloadStatus {
     pub observed_generation: u64,
     pub phase: NodeWorkloadPhase,
@@ -582,6 +1037,10 @@ mod tests {
                 working_dir: None,
                 cpu_limit_millicores: Some(250),
                 memory_limit_bytes: Some(64 * 1024 * 1024),
+                config_map_key_refs: BTreeMap::new(),
+                liveness_probe: None,
+                readiness_probe: None,
+                startup_probe: None,
             }],
             restart_policy: RestartPolicy::Always,
             deleted: false,
@@ -632,5 +1091,248 @@ mod tests {
             conditions: Vec::new(),
         };
         assert!(reg.validate().is_err());
+    }
+
+    fn sample_resources() -> NodeResources {
+        NodeResources {
+            cpu_millicores: 2000,
+            memory_bytes: 4 * 1024 * 1024 * 1024,
+            ephemeral_storage_bytes: 20 * 1024 * 1024 * 1024,
+            max_pods: 50,
+        }
+    }
+
+    fn sample_system_info() -> NodeSystemInfo {
+        NodeSystemInfo {
+            os: "linux".to_owned(),
+            architecture: "x86_64".to_owned(),
+            kernel_version: "6.8.0".to_owned(),
+            cgroup_version: "v2".to_owned(),
+            runtime_name: "containerd".to_owned(),
+            runtime_version: "1.7.20".to_owned(),
+            agent_version: "0.1.0".to_owned(),
+        }
+    }
+
+    fn sample_registration(uid: Uuid) -> NodeRegistrationInput {
+        NodeRegistrationInput {
+            node_uid: uid,
+            labels: BTreeMap::new(),
+            annotations: BTreeMap::new(),
+            system_info: sample_system_info(),
+            capacity: sample_resources(),
+            allocatable: sample_resources(),
+            conditions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn heartbeat_timing_and_freshness_follow_approved_defaults() {
+        assert!(validate_heartbeat_timing(10, 40).is_ok());
+        assert!(validate_heartbeat_timing(10, 20).is_err());
+        let now = Timestamp::now();
+        assert!(heartbeat_is_fresh(now, Some(now), 40));
+        assert!(!heartbeat_is_fresh(now, None, 40));
+    }
+
+    #[test]
+    fn registration_stays_pending_and_never_ready() -> Result<()> {
+        let uid = Uuid::new_v4();
+        let now = Timestamp::now();
+        let node = create_registered_node(
+            "worker-01",
+            uid,
+            Some("aa".to_owned()),
+            &sample_registration(uid),
+            now,
+        )?;
+        let status = node
+            .status
+            .ok_or_else(|| RustoraError::internal("missing status"))?;
+        assert_eq!(status.phase, NodePhase::Pending);
+        assert!(status.heartbeat_live);
+        assert_ne!(status.phase, NodePhase::Ready);
+        Ok(())
+    }
+
+    #[test]
+    fn uid_mismatch_and_revoked_are_rejected() -> Result<()> {
+        let uid = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let now = Timestamp::now();
+        let node = create_registered_node("worker-01", uid, None, &sample_registration(uid), now)?;
+        assert!(
+            reconnect_registered_node(&node, other, None, &sample_registration(other), now)
+                .is_err()
+        );
+        let revoked = mark_node_revoked(&node, now)?;
+        let hb = NodeHeartbeatInput {
+            node_uid: uid,
+            capacity: sample_resources(),
+            allocatable: sample_resources(),
+            conditions: Vec::new(),
+            running_containers: 0,
+        };
+        assert!(apply_node_heartbeat(&revoked, uid, &hb, now).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn stale_unknown_and_heartbeat_recovery() -> Result<()> {
+        let uid = Uuid::new_v4();
+        let now = Timestamp::now();
+        let mut node =
+            create_registered_node("worker-01", uid, None, &sample_registration(uid), now)?;
+        let stale_at = now
+            .checked_sub(jiff::SignedDuration::from_secs(120))
+            .map_err(|_| RustoraError::internal("timestamp underflow"))?;
+        node.status
+            .as_mut()
+            .ok_or_else(|| RustoraError::internal("missing status"))?
+            .last_heartbeat_time = Some(stale_at);
+        let stale = apply_stale_node_health(&node, now, 40)?
+            .ok_or_else(|| RustoraError::internal("expected stale transition"))?;
+        assert_eq!(
+            stale
+                .status
+                .as_ref()
+                .ok_or_else(|| RustoraError::internal("missing status"))?
+                .phase,
+            NodePhase::Unknown
+        );
+        let hb = NodeHeartbeatInput {
+            node_uid: uid,
+            capacity: sample_resources(),
+            allocatable: sample_resources(),
+            conditions: Vec::new(),
+            running_containers: 1,
+        };
+        let recovered = apply_node_heartbeat(&stale, uid, &hb, now)?;
+        let status = recovered
+            .status
+            .ok_or_else(|| RustoraError::internal("missing status"))?;
+        assert_eq!(status.phase, NodePhase::Pending);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_or_invalid_heartbeat_timestamp_is_stale() -> Result<()> {
+        let uid = Uuid::new_v4();
+        let now = Timestamp::now();
+        let mut node =
+            create_registered_node("worker-01", uid, None, &sample_registration(uid), now)?;
+        node.status
+            .as_mut()
+            .ok_or_else(|| RustoraError::internal("missing status"))?
+            .last_heartbeat_time = None;
+        let stale = apply_stale_node_health(&node, now, 40)?
+            .ok_or_else(|| RustoraError::internal("expected missing timestamp to be stale"))?;
+        assert_eq!(
+            stale
+                .status
+                .as_ref()
+                .ok_or_else(|| RustoraError::internal("missing status"))?
+                .phase,
+            NodePhase::Unknown
+        );
+
+        let mut payload =
+            serde_json::to_value(&node).map_err(|_| RustoraError::internal("serialize node"))?;
+        payload["status"]["lastHeartbeatTime"] =
+            serde_json::Value::String("not-a-timestamp".into());
+        let decoded: Node = serde_json::from_value(payload)
+            .map_err(|_| RustoraError::internal("invalid timestamp must decode as missing"))?;
+        assert!(
+            decoded
+                .status
+                .as_ref()
+                .ok_or_else(|| RustoraError::internal("missing status"))?
+                .last_heartbeat_time
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stored_node_projects_to_daemonset_node_record() -> Result<()> {
+        let uid = Uuid::new_v4();
+        let now = Timestamp::now();
+        let node = create_registered_node("worker-01", uid, None, &sample_registration(uid), now)?;
+        let payload = serde_json::to_vec(&node)
+            .map_err(|_| RustoraError::internal("failed to serialize Node"))?;
+        let record: crate::daemonset::NodeRecord = serde_json::from_slice(&payload)
+            .map_err(|_| RustoraError::internal("DaemonSet NodeRecord projection failed"))?;
+        assert_eq!(record.metadata.name, "worker-01");
+        assert_eq!(record.metadata.uid, uid);
+        assert!(!record.spec.unschedulable);
+        assert_eq!(
+            record
+                .status
+                .ok_or_else(|| RustoraError::internal("missing projected status"))?
+                .phase,
+            NodePhase::Pending
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn revoked_node_cannot_be_cleared_by_heartbeat_or_reconnect() -> Result<()> {
+        let uid = Uuid::new_v4();
+        let now = Timestamp::now();
+        let node = create_registered_node("worker-01", uid, None, &sample_registration(uid), now)?;
+        let revoked = mark_node_revoked(&node, now)?;
+        assert!(apply_stale_node_health(&revoked, now, 40)?.is_none());
+        let hb = NodeHeartbeatInput {
+            node_uid: uid,
+            capacity: sample_resources(),
+            allocatable: sample_resources(),
+            conditions: Vec::new(),
+            running_containers: 0,
+        };
+        assert!(apply_node_heartbeat(&revoked, uid, &hb, now).is_err());
+        assert!(
+            reconnect_registered_node(&revoked, uid, None, &sample_registration(uid), now).is_err()
+        );
+        let restored = reregister_after_revocation(
+            &revoked,
+            uid,
+            Some("bb".to_owned()),
+            &sample_registration(uid),
+            now,
+        )?;
+        let restored_status = restored
+            .status
+            .ok_or_else(|| RustoraError::internal("missing status"))?;
+        assert_eq!(restored_status.phase, NodePhase::Pending);
+        assert!(restored_status.revoked_at.is_none());
+        assert_eq!(
+            restored_status.serials_outstanding_at_revocation,
+            Vec::<String>::new()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn revoke_records_outstanding_enrollment_serial() -> Result<()> {
+        let uid = Uuid::new_v4();
+        let now = Timestamp::now();
+        let node = create_registered_node(
+            "worker-01",
+            uid,
+            Some("aa".repeat(16)),
+            &sample_registration(uid),
+            now,
+        )?;
+        let revoked = mark_node_revoked(&node, now)?;
+        let status = revoked
+            .status
+            .ok_or_else(|| RustoraError::internal("missing status"))?;
+        assert_eq!(status.phase, NodePhase::Revoked);
+        assert_eq!(status.revoked_at, Some(now));
+        assert_eq!(
+            status.serials_outstanding_at_revocation,
+            vec!["aa".repeat(16)]
+        );
+        Ok(())
     }
 }

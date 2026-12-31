@@ -3,9 +3,14 @@
 pub mod admin_credential_routes;
 pub mod audit_pg;
 pub mod audit_routes;
+pub mod catalog_deployment;
+pub mod catalog_named;
+pub mod catalog_routes;
 pub mod enrollment_routes;
 pub mod enrollment_store;
 pub mod grpc;
+pub mod node_routes;
+pub mod node_store;
 pub mod rest;
 pub mod revocation_cache;
 pub mod security_wiring;

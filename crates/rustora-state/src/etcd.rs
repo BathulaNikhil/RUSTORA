@@ -386,6 +386,17 @@ impl StateStore for EtcdStateStore {
         options: ListOptions,
     ) -> BoxFuture<'a, Result<ListPage>> {
         Box::pin(async move {
+            // The range below runs from this key to the end of the prefix, so an earlier key
+            // would return objects of other collections.
+            if options
+                .continue_after_key
+                .as_deref()
+                .is_some_and(|key| !key.starts_with(prefix))
+            {
+                return Err(RustoraError::invalid_argument(
+                    "continuation key is outside the listed prefix",
+                ));
+            }
             let prefix_bytes = prefix.as_bytes().to_vec();
             let limit_i64 = i64::try_from(options.limit).unwrap_or(i64::MAX);
             let pinned_rev = options

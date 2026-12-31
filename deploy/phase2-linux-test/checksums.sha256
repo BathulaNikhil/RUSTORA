@@ -1,0 +1,19 @@
+# SHA-256 of every file that start-isolated-containerd.sh downloads (G2E-DEC-25 rule 3).
+# Each value is copied from the checksum file that the project publishes with the release.
+# The downloaded files were compared with these values on 2026-12-28.
+
+# https://github.com/containerd/containerd/releases/download/v1.7.24/containerd-1.7.24-linux-amd64.tar.gz.sha256sum
+# Read on 2026-12-28.
+1a94f15139f37633f39e24f08a4071f4533b285df3cbee6478972d26147bcaef  containerd-1.7.24-linux-amd64.tar.gz
+
+# https://github.com/opencontainers/runc/releases/download/v1.2.4/runc.sha256sum (entry "runc.amd64")
+# Read on 2026-12-28.
+e83565aa78ec8f52a4d2b4eb6c4ca262b74c5f6770c1f43670c3029c20175502  runc-1.2.4-linux-amd64
+
+# https://github.com/containerd/containerd/releases/download/v2.0.15/containerd-2.0.15-linux-amd64.tar.gz.sha256sum
+# Read on 2026-12-28.
+f2356b88e683b464d0fb73f1807c091047572551711ed21e59a7ac33f94b12ff  containerd-2.0.15-linux-amd64.tar.gz
+
+# https://github.com/opencontainers/runc/releases/download/v1.3.6/runc.sha256sum (entry "runc.amd64")
+# Read on 2026-12-28. containerd 2.0.15 names this runc version in script/setup/runc-version.
+3f3921dbbee7723e9868f97e88e51ffc910206e3ba55646e74d93d24ea76023c  runc-1.3.6-linux-amd64

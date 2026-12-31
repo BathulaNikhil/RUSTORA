@@ -15,10 +15,13 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::client::NodeControlPlaneClient;
 use crate::config::AgentConfig;
-use crate::credentials::CredentialManager;
+use crate::credentials::{CredentialManager, LiveCredentialStatus};
 use crate::diagnostics::{DiagnosticsState, serve_diagnostics};
 use crate::executor::BoundedTaskExecutor;
+use crate::heartbeat::run_liveness_loop;
+use crate::runtime::WorkerRuntime;
 use crate::state::LocalStateStore;
 
 #[derive(Debug)]
@@ -90,6 +93,7 @@ pub struct WorkerDaemon {
     executor: BoundedTaskExecutor,
     health: HealthRegistry,
     metrics: PlatformMetrics,
+    runtime: WorkerRuntime,
     shutting_down: Arc<AtomicBool>,
 }
 
@@ -155,6 +159,7 @@ impl WorkerDaemon {
             );
         }
         let executor = BoundedTaskExecutor::new(config.max_concurrent_tasks)?;
+        let runtime = WorkerRuntime::from_config(&config)?;
         let metrics = PlatformMetrics::new("rustora-agent");
         let shutting_down = Arc::new(AtomicBool::new(false));
         let mut health = HealthRegistry::new();
@@ -171,6 +176,7 @@ impl WorkerDaemon {
             executor,
             health,
             metrics,
+            runtime,
             shutting_down,
         })
     }
@@ -193,6 +199,10 @@ impl WorkerDaemon {
 
     pub fn metrics(&self) -> &PlatformMetrics {
         &self.metrics
+    }
+
+    pub fn runtime(&self) -> &WorkerRuntime {
+        &self.runtime
     }
 
     /// Starts the worker daemon in the background, returning a [`WorkerDaemonHandle`]
@@ -258,6 +268,7 @@ impl WorkerDaemon {
         // reports accurate readiness even before the first `/readyz` probe arrives.
         let initial_ready = self.health.readiness_report().await.is_ready();
         self.metrics.set_ready(initial_ready);
+        let _runtime_probe = self.runtime.probe(&self.metrics).await;
 
         tracing::info!(
             node = %self.config.node_name,
@@ -313,8 +324,32 @@ impl WorkerDaemon {
             executor.shutdown(drain_timeout).await;
         };
 
-        let (diag_res, ()) = tokio::join!(diag_fut, exec_drain_fut);
+        let liveness_flag = Arc::clone(&self.shutting_down);
+        let liveness_config = self.config.clone();
+        let liveness_uid = checkpoint.node_uid;
+        let liveness_creds = CredentialManager::new(&self.config.state_dir);
+        let liveness_fut = async move {
+            // Logged here because the join below completes only at daemon shutdown.
+            if let Err(err) = start_liveness_if_ready(
+                liveness_config,
+                liveness_uid,
+                liveness_creds,
+                liveness_flag,
+            )
+            .await
+            {
+                tracing::error!(error = %err, "worker liveness stopped; restart required");
+            }
+        };
+
+        let (diag_res, (), ()) = tokio::join!(diag_fut, exec_drain_fut, liveness_fut);
         let _ = coordinator.await;
+
+        if let Err(err) = self.runtime.shutdown().await {
+            tracing::warn!(error = %err, "container runtime shutdown reported an error");
+        }
+        self.metrics.set_cri_connected(false);
+        self.metrics.set_cri_ready(false);
 
         self.shutting_down.store(true, Ordering::Release);
         self.metrics.set_ready(false);
@@ -326,6 +361,38 @@ impl WorkerDaemon {
         );
         diag_res
     }
+}
+
+async fn start_liveness_if_ready(
+    config: AgentConfig,
+    node_uid: Uuid,
+    credentials: CredentialManager,
+    shutting_down: Arc<AtomicBool>,
+) -> Result<()> {
+    let Some(ca_path) = config.ca_cert_path.clone() else {
+        tracing::info!("worker CA bundle is unset; Gate 2D liveness client is not started");
+        return Ok(());
+    };
+    loop {
+        if shutting_down.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let status = credentials.inspect_live_credentials(None, rustora_security::auth_now_unix());
+        if matches!(status, LiveCredentialStatus::Ready { .. }) {
+            break;
+        }
+        tracing::warn!(status = ?status, "live credentials are not ready; liveness client waits for enrollment");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    let client = NodeControlPlaneClient::from_pem_files(
+        config.control_plane_url.clone(),
+        config.node_name.clone(),
+        &ca_path,
+        &credentials.live_cert_path(),
+        &credentials.live_key_path(),
+        config.request_timeout(),
+    )?;
+    run_liveness_loop(client, config, node_uid, shutting_down).await
 }
 
 #[cfg(test)]

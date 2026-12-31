@@ -61,6 +61,17 @@ pub struct OutcomeLabels {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct ControllerNameLabels {
+    pub controller: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct ControllerLabels {
+    pub controller: String,
+    pub outcome: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct EventPublishLabels {
     pub event_type: String,
 }
@@ -82,6 +93,11 @@ pub struct CriLatencyLabels {
     pub operation: String,
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct CriErrorLabels {
+    pub category: String,
+}
+
 fn latency_histogram() -> Histogram {
     Histogram::new(exponential_buckets(0.001, 2.0, 14))
 }
@@ -96,6 +112,9 @@ const fn normalize_cri_operation(op: &str) -> &'static str {
         b"image_status" => "image_status",
         b"list_images" => "list_images",
         b"remove_image" => "remove_image",
+        b"image_fs_info" => "image_fs_info",
+        b"readiness" => "readiness",
+        b"capabilities" => "capabilities",
         b"run_pod_sandbox" => "run_pod_sandbox",
         b"stop_pod_sandbox" => "stop_pod_sandbox",
         b"remove_pod_sandbox" => "remove_pod_sandbox",
@@ -107,6 +126,28 @@ const fn normalize_cri_operation(op: &str) -> &'static str {
         b"remove_container" => "remove_container",
         b"container_status" => "container_status",
         b"list_containers" => "list_containers",
+        _ => "other",
+    }
+}
+
+const fn normalize_cri_error_category(category: &str) -> &'static str {
+    match category.as_bytes() {
+        b"runtime_unavailable" => "runtime_unavailable",
+        b"socket_missing" => "socket_missing",
+        b"permission_denied" => "permission_denied",
+        b"connection_timeout" => "connection_timeout",
+        b"deadline_exceeded" => "deadline_exceeded",
+        b"unsupported_cri_version" => "unsupported_cri_version",
+        b"runtime_not_ready" => "runtime_not_ready",
+        b"image_not_found" => "image_not_found",
+        b"invalid_image_reference" => "invalid_image_reference",
+        b"image_pull_failed" => "image_pull_failed",
+        b"authentication_failed" => "authentication_failed",
+        b"registry_unavailable" => "registry_unavailable",
+        b"resource_exhausted" => "resource_exhausted",
+        b"unsupported_platform" => "unsupported_platform",
+        b"cancelled" => "cancelled",
+        b"internal" => "internal",
         _ => "other",
     }
 }
@@ -132,12 +173,26 @@ pub struct PlatformMetrics {
     worker_heartbeat_duration_seconds: Histogram,
     worker_cri_operations_total: Family<CriOpLabels, Counter>,
     worker_cri_operation_duration_seconds: Family<CriLatencyLabels, Histogram, fn() -> Histogram>,
+    worker_cri_connected: Gauge,
+    worker_cri_ready: Gauge,
+    worker_cri_reconnects_total: Counter,
+    worker_cri_errors_total: Family<CriErrorLabels, Counter>,
     worker_containers_running: Gauge,
     worker_node_capacity_cpu_millicores: Gauge,
     worker_node_allocatable_cpu_millicores: Gauge,
     worker_node_capacity_memory_bytes: Gauge,
     worker_node_allocatable_memory_bytes: Gauge,
     worker_reconcile_queue_depth: Gauge,
+    controller_reconcile_total: Family<ControllerLabels, Counter>,
+    controller_reconcile_errors_total: Family<ControllerLabels, Counter>,
+    controller_reconcile_duration_seconds:
+        Family<ControllerNameLabels, Histogram, fn() -> Histogram>,
+    controller_queue_depth: Family<ControllerNameLabels, Gauge>,
+    controller_retries_total: Family<ControllerLabels, Counter>,
+    controller_leader_active: Gauge,
+    controller_watch_restarts_total: Family<ControllerNameLabels, Counter>,
+    controller_relist_total: Family<ControllerNameLabels, Counter>,
+    controller_conflicts_total: Family<ControllerNameLabels, Counter>,
     // Gate 2C.6.5 revocation cache (bounded labels only — never serial/node identity).
     revocation_cache_state: Gauge,
     revocation_cache_applied_revision: Gauge,
@@ -287,6 +342,31 @@ impl PlatformMetrics {
             worker_cri_operation_duration_seconds.clone(),
         );
 
+        let worker_cri_connected: Gauge = Gauge::default();
+        sub_registry.register(
+            "worker_cri_connected",
+            "1 when the worker CRI client is connected, 0 otherwise",
+            worker_cri_connected.clone(),
+        );
+        let worker_cri_ready: Gauge = Gauge::default();
+        sub_registry.register(
+            "worker_cri_ready",
+            "1 when the container runtime reports RuntimeReady, 0 otherwise",
+            worker_cri_ready.clone(),
+        );
+        let worker_cri_reconnects_total: Counter = Counter::default();
+        sub_registry.register(
+            "worker_cri_reconnects",
+            "Total CRI client reconnection attempts",
+            worker_cri_reconnects_total.clone(),
+        );
+        let worker_cri_errors_total = Family::<CriErrorLabels, Counter>::default();
+        sub_registry.register(
+            "worker_cri_errors",
+            "Total CRI errors by bounded category",
+            worker_cri_errors_total.clone(),
+        );
+
         let worker_containers_running: Gauge = Gauge::default();
         sub_registry.register(
             "worker_containers_running",
@@ -327,6 +407,64 @@ impl PlatformMetrics {
             "worker_reconcile_queue_depth",
             "Current queued workload reconciliation items in worker daemon",
             worker_reconcile_queue_depth.clone(),
+        );
+
+        let controller_reconcile_total = Family::<ControllerLabels, Counter>::default();
+        sub_registry.register(
+            "controller_reconcile",
+            "Total controller reconciliations by controller and outcome",
+            controller_reconcile_total.clone(),
+        );
+        let controller_reconcile_errors_total = Family::<ControllerLabels, Counter>::default();
+        sub_registry.register(
+            "controller_reconcile_errors",
+            "Total controller reconciliation errors by controller and error class",
+            controller_reconcile_errors_total.clone(),
+        );
+        let controller_reconcile_duration_seconds =
+            Family::<ControllerNameLabels, Histogram, fn() -> Histogram>::new_with_constructor(
+                latency_histogram as fn() -> Histogram,
+            );
+        sub_registry.register(
+            "controller_reconcile_duration_seconds",
+            "Controller reconciliation duration in seconds",
+            controller_reconcile_duration_seconds.clone(),
+        );
+        let controller_queue_depth = Family::<ControllerNameLabels, Gauge>::default();
+        sub_registry.register(
+            "controller_queue_depth",
+            "Current controller reconciliation queue depth",
+            controller_queue_depth.clone(),
+        );
+        let controller_retries_total = Family::<ControllerLabels, Counter>::default();
+        sub_registry.register(
+            "controller_retries",
+            "Total controller reconciliation retries by controller and reason",
+            controller_retries_total.clone(),
+        );
+        let controller_leader_active: Gauge = Gauge::default();
+        sub_registry.register(
+            "controller_leader_active",
+            "1 when this instance is running leader-only controllers, 0 otherwise",
+            controller_leader_active.clone(),
+        );
+        let controller_watch_restarts_total = Family::<ControllerNameLabels, Counter>::default();
+        sub_registry.register(
+            "controller_watch_restarts",
+            "Total controller watch restarts",
+            controller_watch_restarts_total.clone(),
+        );
+        let controller_relist_total = Family::<ControllerNameLabels, Counter>::default();
+        sub_registry.register(
+            "controller_relist",
+            "Total controller informer relist operations",
+            controller_relist_total.clone(),
+        );
+        let controller_conflicts_total = Family::<ControllerNameLabels, Counter>::default();
+        sub_registry.register(
+            "controller_conflicts",
+            "Total controller resource update conflicts",
+            controller_conflicts_total.clone(),
         );
 
         let revocation_cache_state: Gauge = Gauge::default();
@@ -427,12 +565,25 @@ impl PlatformMetrics {
             worker_heartbeat_duration_seconds,
             worker_cri_operations_total,
             worker_cri_operation_duration_seconds,
+            worker_cri_connected,
+            worker_cri_ready,
+            worker_cri_reconnects_total,
+            worker_cri_errors_total,
             worker_containers_running,
             worker_node_capacity_cpu_millicores,
             worker_node_allocatable_cpu_millicores,
             worker_node_capacity_memory_bytes,
             worker_node_allocatable_memory_bytes,
             worker_reconcile_queue_depth,
+            controller_reconcile_total,
+            controller_reconcile_errors_total,
+            controller_reconcile_duration_seconds,
+            controller_queue_depth,
+            controller_retries_total,
+            controller_leader_active,
+            controller_watch_restarts_total,
+            controller_relist_total,
+            controller_conflicts_total,
             revocation_cache_state,
             revocation_cache_applied_revision,
             revocation_cache_watch_connected,
@@ -562,6 +713,26 @@ impl PlatformMetrics {
             .observe(elapsed.as_secs_f64());
     }
 
+    pub fn set_cri_connected(&self, connected: bool) {
+        self.worker_cri_connected.set(i64::from(connected));
+    }
+
+    pub fn set_cri_ready(&self, ready: bool) {
+        self.worker_cri_ready.set(i64::from(ready));
+    }
+
+    pub fn record_cri_reconnect(&self) {
+        self.worker_cri_reconnects_total.inc();
+    }
+
+    pub fn record_cri_error(&self, category: &str) {
+        self.worker_cri_errors_total
+            .get_or_create(&CriErrorLabels {
+                category: normalize_cri_error_category(category).to_owned(),
+            })
+            .inc();
+    }
+
     pub fn record_cri_operation(&self, operation: &str, success: bool, elapsed: Duration) {
         let normalized_op = normalize_cri_operation(operation);
         self.worker_cri_operations_total
@@ -601,6 +772,74 @@ impl PlatformMetrics {
     pub fn set_worker_reconcile_queue_depth(&self, depth: usize) {
         self.worker_reconcile_queue_depth
             .set(i64::try_from(depth).unwrap_or(i64::MAX));
+    }
+
+    pub fn record_controller_reconcile(&self, controller: &str, outcome: &str, duration: Duration) {
+        self.controller_reconcile_total
+            .get_or_create(&ControllerLabels {
+                controller: controller.to_owned(),
+                outcome: outcome.to_owned(),
+            })
+            .inc();
+        self.controller_reconcile_duration_seconds
+            .get_or_create(&ControllerNameLabels {
+                controller: controller.to_owned(),
+            })
+            .observe(duration.as_secs_f64());
+    }
+
+    pub fn record_controller_reconcile_error(&self, controller: &str, error_class: &str) {
+        self.controller_reconcile_errors_total
+            .get_or_create(&ControllerLabels {
+                controller: controller.to_owned(),
+                outcome: error_class.to_owned(),
+            })
+            .inc();
+    }
+
+    pub fn set_controller_queue_depth(&self, controller: &str, depth: usize) {
+        self.controller_queue_depth
+            .get_or_create(&ControllerNameLabels {
+                controller: controller.to_owned(),
+            })
+            .set(i64::try_from(depth).unwrap_or(i64::MAX));
+    }
+
+    pub fn record_controller_retry(&self, controller: &str, reason: &str) {
+        self.controller_retries_total
+            .get_or_create(&ControllerLabels {
+                controller: controller.to_owned(),
+                outcome: reason.to_owned(),
+            })
+            .inc();
+    }
+
+    pub fn set_controller_leader_active(&self, active: bool) {
+        self.controller_leader_active.set(i64::from(active));
+    }
+
+    pub fn record_controller_watch_restart(&self, controller: &str) {
+        self.controller_watch_restarts_total
+            .get_or_create(&ControllerNameLabels {
+                controller: controller.to_owned(),
+            })
+            .inc();
+    }
+
+    pub fn record_controller_relist(&self, controller: &str) {
+        self.controller_relist_total
+            .get_or_create(&ControllerNameLabels {
+                controller: controller.to_owned(),
+            })
+            .inc();
+    }
+
+    pub fn record_controller_conflict(&self, controller: &str) {
+        self.controller_conflicts_total
+            .get_or_create(&ControllerNameLabels {
+                controller: controller.to_owned(),
+            })
+            .inc();
     }
 
     /// Sets revocation cache lifecycle state gauge (`0..4`).
@@ -705,6 +944,24 @@ mod tests {
         assert!(body.contains("rustora_events_delivered_total"));
         assert!(body.contains("rustora_authz_decisions_total"));
         assert!(body.contains("rustora_build_info"));
+        metrics.record_controller_reconcile("runtime-probe", "ok", Duration::from_millis(3));
+        metrics.record_controller_reconcile_error("runtime-probe", "conflict");
+        metrics.set_controller_queue_depth("runtime-probe", 2);
+        metrics.record_controller_retry("runtime-probe", "conflict");
+        metrics.set_controller_leader_active(true);
+        metrics.record_controller_watch_restart("runtime-probe");
+        metrics.record_controller_relist("runtime-probe");
+        metrics.record_controller_conflict("runtime-probe");
+        let controller_body = metrics.render_text()?;
+        assert!(controller_body.contains("rustora_controller_reconcile_total"));
+        assert!(controller_body.contains("rustora_controller_reconcile_errors_total"));
+        assert!(controller_body.contains("rustora_controller_reconcile_duration_seconds"));
+        assert!(controller_body.contains("rustora_controller_queue_depth"));
+        assert!(controller_body.contains("rustora_controller_retries_total"));
+        assert!(controller_body.contains("rustora_controller_leader_active 1"));
+        assert!(controller_body.contains("rustora_controller_watch_restarts_total"));
+        assert!(controller_body.contains("rustora_controller_relist_total"));
+        assert!(controller_body.contains("rustora_controller_conflicts_total"));
         Ok(())
     }
 

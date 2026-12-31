@@ -110,6 +110,9 @@ pub trait StateStore: Send + Sync + std::fmt::Debug {
     ///
     /// Callers that paginate MUST pin [`ListOptions::revision`] from the first page's
     /// [`ListPage::revision`] on every subsequent page.
+    ///
+    /// Implementations MUST NOT return objects outside `prefix`, and the etcd store rejects a
+    /// [`ListOptions::continue_after_key`] outside it with `ErrorCode::InvalidArgument`.
     fn list_page<'a>(
         &'a self,
         prefix: &'a str,

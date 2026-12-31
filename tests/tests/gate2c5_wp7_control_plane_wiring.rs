@@ -109,6 +109,11 @@ async fn wp7_control_plane_security_wiring_authenticates_worker_routes()
     std::fs::write(&root_path, &root.cert_pem)?;
     std::fs::write(&issuing_cert, &intermediate.cert_pem)?;
     std::fs::write(&issuing_key, intermediate.key_pem.expose_secret())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&issuing_key, std::fs::Permissions::from_mode(0o600))?;
+    }
 
     let audit = Arc::new(RecordingAudit::default());
     let stack = build_worker_mtls_security_from_ca_files(
@@ -263,7 +268,11 @@ async fn wp7_control_plane_security_wiring_authenticates_worker_routes()
         ),
     ] {
         let (status, body) = tls_http(&connector, addr, method, path).await?;
-        assert_eq!(status, 501, "{method} {path} body={body}");
+        if path.ends_with("/register") || path.ends_with("/heartbeat") {
+            assert_eq!(status, 400, "{method} {path} body={body}");
+        } else {
+            assert_eq!(status, 501, "{method} {path} body={body}");
+        }
     }
 
     let events = audit.events.lock().unwrap().clone();

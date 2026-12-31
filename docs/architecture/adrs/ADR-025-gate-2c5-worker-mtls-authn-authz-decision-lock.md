@@ -170,3 +170,34 @@ Non-negotiable invariants are frozen in `GATE_2C_5_WP0_DECISION_LOCK_REPORT.md` 
 | ADR-023 | End-state enrollment/mTLS/revocation architecture preserved; **gate sequencing and temporary directory/point-get refined by this ADR** |
 
 An append-only amendment note is recorded at the end of ADR-023 pointing here. Historical ADR-023 sections are not rewritten.
+
+---
+
+## Review R1 — Assignment and status authorization before Phase 3 APIs (2026-12-22) [Append-Only]
+
+**Status:** Proposed review. Historical §§1–7 above are **not rewritten**. ADR-025 remains Accepted (Phase 2 — Gate 2C.5 WP0).
+
+ADR-025 §3.4 still owns the sequencing: register/heartbeat/workload **business** semantics are Gate 2D. ADR-025 §3.5 worker paths remain the mounted OpenAPI operations. Identity remains the verified peer certificate.
+
+Source defect observed, not repaired in WP-P3-00:
+
+```text
+classify_worker_operation(method, path).unwrap_or(WorkerSelfOperation::ListWorkloads)
+```
+
+in `crates/rustora-api/src/worker_authz.rs`. Unknown operations currently fall through to `ListWorkloads`.
+
+**Proposed (not approved)** under OD-P3-18 / WP-P3-03:
+
+- Unknown worker operations **Deny**. Never default to `ListWorkloads`.
+- Worker status reports remain self-scoped to the assigned node; workers must not write desired spec.
+- Operator Workload APIs stay OIDC+RBAC; worker principals on operator routes remain 403.
+- Gate 2C.6 revoke/renew/self-scope behavior is unchanged.
+
+External gRPC mTLS remains leftover transport (ADR-025 §3.4 “Phase 3” label). Product Phase 3 does not open `--grpc-bind` (OD-P3-12). This is a naming clarification, not a rewrite of ADR-025.
+
+No worker authorization code is changed by this review.
+
+## Review R2 — WP-P3-03 unknown-operation Deny (2026-12-22) [Append-Only]
+
+Historical Review R1 is retained. After Phase 3 architecture approval and WP-P3-03 authorization, unknown worker operations are denied. Middleware no longer defaults unknown operations to `ListWorkloads`. Gate 2C.6 revoke/renew/self-scope behavior is unchanged. Worker business handlers remain HTTP 501 after successful authz.

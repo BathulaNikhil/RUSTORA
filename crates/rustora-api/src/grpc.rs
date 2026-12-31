@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use rustora_core::{ErrorCode, PlatformInfo, ResourceVersion, RustoraError};
+use rustora_core::{
+    ErrorCode, PlatformInfo, ResourceVersion, RustoraError, reject_generic_catalog_plural,
+};
 use rustora_events::{DomainEvent, EventEngine, EventType};
 use rustora_observability::{HealthRegistry, HealthState};
 use rustora_security::{
@@ -95,6 +97,32 @@ impl ControlPlaneMetaGrpcService {
         self.audit_sink = audit_sink;
         self
     }
+}
+
+async fn reject_worker_grpc_principal(
+    audit_sink: &Arc<dyn AuditSink>,
+    request_id: &str,
+    principal: &Principal,
+    action: Action,
+    resource: ResourceRef,
+) -> Result<(), Status> {
+    if principal.kind != PrincipalKind::WorkerNode {
+        return Ok(());
+    }
+    let err = RustoraError::permission_denied("worker principals cannot call operator gRPC APIs");
+    record_audit_checked(
+        audit_sink,
+        &AuditEvent::new(
+            request_id,
+            principal.clone(),
+            action,
+            resource,
+            AuditOutcome::Denied,
+        )
+        .with_reason(err.message()),
+    )
+    .await;
+    Err(error_to_status(&err))
 }
 
 async fn record_audit_checked(audit_sink: &Arc<dyn AuditSink>, event: &AuditEvent) {
@@ -260,6 +288,15 @@ impl ControlPlaneMetaService for ControlPlaneMetaGrpcService {
             }
         };
 
+        reject_worker_grpc_principal(
+            &self.audit_sink,
+            &request_id,
+            &principal,
+            Action::Get,
+            resource.clone(),
+        )
+        .await?;
+
         let decision = self
             .authorizer
             .authorize(&AccessRequest {
@@ -409,6 +446,15 @@ impl ControlPlaneResourceGrpcService {
             }
         };
 
+        reject_worker_grpc_principal(
+            &self.audit_sink,
+            &request_id,
+            &principal,
+            action,
+            resource.clone(),
+        )
+        .await?;
+
         let decision = self
             .authorizer
             .authorize(&AccessRequest {
@@ -486,6 +532,7 @@ impl ControlPlaneResourceService for ControlPlaneResourceGrpcService {
             )
             .await?;
 
+        reject_generic_catalog_plural(&req.resource_plural).map_err(|e| error_to_status(&e))?;
         validate_grpc_json_payload(&req.payload_json)?;
 
         let key = self
@@ -547,6 +594,8 @@ impl ControlPlaneResourceService for ControlPlaneResourceGrpcService {
             )
             .await?;
 
+        reject_generic_catalog_plural(&req.resource_plural).map_err(|e| error_to_status(&e))?;
+
         let key = self
             .keyspace
             .resource_key(
@@ -596,6 +645,8 @@ impl ControlPlaneResourceService for ControlPlaneResourceGrpcService {
                 },
             )
             .await?;
+
+        reject_generic_catalog_plural(&req.resource_plural).map_err(|e| error_to_status(&e))?;
 
         let prefix = self
             .keyspace
@@ -648,6 +699,8 @@ impl ControlPlaneResourceService for ControlPlaneResourceGrpcService {
                 },
             )
             .await?;
+
+        reject_generic_catalog_plural(&req.resource_plural).map_err(|e| error_to_status(&e))?;
 
         if req.expected_resource_version == 0 {
             return Err(error_to_status(&RustoraError::invalid_argument(
@@ -719,6 +772,8 @@ impl ControlPlaneResourceService for ControlPlaneResourceGrpcService {
                 },
             )
             .await?;
+
+        reject_generic_catalog_plural(&req.resource_plural).map_err(|e| error_to_status(&e))?;
 
         let key = self
             .keyspace
@@ -793,6 +848,54 @@ mod tests {
         assert_eq!(resp.product, "RUSTORA");
         assert_eq!(resp.api_version, "v1alpha1");
         assert_eq!(resp.compatibility_status, "unverified-foundation");
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct WorkerJwtAuthenticator;
+
+    #[async_trait::async_trait]
+    impl Authenticator for WorkerJwtAuthenticator {
+        async fn authenticate(
+            &self,
+            _credentials: &AuthCredentials,
+        ) -> rustora_core::Result<Principal> {
+            Ok(Principal::new(
+                "system:node:worker-a",
+                PrincipalKind::WorkerNode,
+            ))
+        }
+    }
+
+    #[derive(Debug)]
+    struct AllowAllAuthorizer;
+
+    impl Authorizer for AllowAllAuthorizer {
+        fn authorize(&self, _request: &AccessRequest) -> rustora_core::Result<AuthzDecision> {
+            Ok(AuthzDecision::Allow {
+                matched_policy: "test-allow-all".to_owned(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn grpc_leadership_denies_worker_principal_even_if_authorizer_allows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let svc = ControlPlaneMetaGrpcService::new(HealthRegistry::new()).with_security(
+            Some(Arc::new(WorkerJwtAuthenticator)),
+            Arc::new(AllowAllAuthorizer),
+            Arc::new(TracingAuditSink),
+        );
+        let mut request = Request::new(GetLeadershipStatusRequest {});
+        request
+            .metadata_mut()
+            .insert("authorization", "Bearer worker-token".parse()?);
+        match svc.get_leadership_status(request).await {
+            Ok(_) => {
+                return Err("worker principal must be denied on operator gRPC".into());
+            }
+            Err(err) => assert_eq!(err.code(), Code::PermissionDenied),
+        }
         Ok(())
     }
 }

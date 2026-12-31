@@ -123,6 +123,123 @@ fn canonical_api_contract_files_exist_in_repository() {
 }
 
 #[test]
+fn native_catalog_openapi_is_honest() -> Result<(), Box<dyn std::error::Error>> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let openapi = std::fs::read_to_string(
+        manifest_dir.join("../api/openapi/v1alpha1/platform.openapi.yaml"),
+    )?;
+    assert!(!openapi.contains("\n  /api/v1:"));
+    assert!(!openapi.contains("\n  /api/v1/"));
+    assert!(openapi.contains("workloads.rustora.io/v1alpha1"));
+    assert!(openapi.contains("/api/v1alpha1/namespaces/{namespace}/workloads"));
+    assert!(openapi.contains("/api/v1alpha1/namespaces/{namespace}/nodeworkloads"));
+    assert!(openapi.contains("/api/v1alpha1/namespaces/{namespace}/configmaps"));
+    assert!(openapi.contains("/api/v1alpha1/catalog"));
+    assert!(openapi.contains("NotImplementedError"));
+    assert!(openapi.contains("ObjectMeta"));
+    assert!(openapi.contains("/api/v1alpha1/nodes/{name}/workloads:"));
+    let worker_list = openapi
+        .split("/api/v1alpha1/nodes/{name}/workloads:")
+        .nth(1)
+        .unwrap_or("");
+    assert!(worker_list.contains("\"501\":"));
+    assert!(
+        !worker_list
+            .lines()
+            .take(20)
+            .any(|line| line.contains("\"200\":"))
+    );
+    let typed_list = openapi
+        .split("/api/v1alpha1/namespaces/{namespace}/workloads:")
+        .nth(1)
+        .unwrap_or("");
+    assert!(typed_list.contains("\"200\":"));
+    assert!(
+        !typed_list
+            .lines()
+            .take(30)
+            .any(|line| line.contains("\"501\":"))
+    );
+    assert!(openapi.contains("/api/v1alpha1/namespaces/{namespace}/workloads/watch"));
+    Ok(())
+}
+
+#[test]
+fn native_catalog_and_workload_contracts_hold() -> Result<(), Box<dyn std::error::Error>> {
+    rustora_core::catalog::validate_catalog_uniqueness()?;
+    assert!(rustora_core::reject_generic_catalog_plural("workloads").is_err());
+    assert!(rustora_core::reject_generic_catalog_plural("nodeworkloads").is_err());
+    assert!(rustora_core::reject_generic_catalog_plural("widgets").is_ok());
+    assert!(rustora_core::reject_unknown_catalog_kind("Pod").is_err());
+    assert!(rustora_core::reject_unknown_catalog_kind("Secret").is_err());
+    let ks = Keyspace::default_rustora();
+    let key = ks.catalog_resource_key("Workload", Some("prod"), "web")?;
+    assert_eq!(
+        key.as_str(),
+        "/rustora/v1/workloads.rustora.io/workloads/namespaces/prod/web"
+    );
+    for entry in rustora_core::CATALOG {
+        assert_ne!(entry.group, "");
+        assert_eq!(
+            entry.api_version().rsplit_once('/').map(|(_, v)| v),
+            Some("v1alpha1")
+        );
+        if entry.kind == "Node" {
+            assert!(entry.enabled);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn typed_catalog_handlers_require_authentication() -> Result<(), Box<dyn std::error::Error>> {
+    let app = build_router(
+        ApiState::new(
+            "rustora-control-plane",
+            HealthRegistry::new(),
+            PlatformMetrics::new("rustora-control-plane"),
+        ),
+        Duration::from_secs(10),
+    );
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1alpha1/namespaces/prod/workloads")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[test]
+fn worker_agent_manifests_do_not_depend_on_etcd_or_controller()
+-> Result<(), Box<dyn std::error::Error>> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let agent = std::fs::read_to_string(manifest_dir.join("../apps/rustora-agent/Cargo.toml"))?;
+    let node_agent =
+        std::fs::read_to_string(manifest_dir.join("../crates/rustora-node-agent/Cargo.toml"))?;
+    assert!(!agent.contains("rustora-state"));
+    assert!(!agent.contains("rustora-controller"));
+    assert!(!agent.contains("etcd-client"));
+    assert!(!agent.contains("etcd_client"));
+    assert!(!node_agent.contains("rustora-state"));
+    assert!(!node_agent.contains("rustora-controller"));
+    assert!(!node_agent.contains("etcd-client"));
+    assert!(!node_agent.contains("etcd_client"));
+    let workspace = std::fs::read_to_string(manifest_dir.join("../Cargo.toml"))?;
+    assert!(workspace.contains("crates/rustora-controller"));
+    let controller =
+        std::fs::read_to_string(manifest_dir.join("../crates/rustora-controller/Cargo.toml"))?;
+    assert!(controller.contains("rustora-state"));
+    assert!(!controller.contains("rustora-api"));
+    assert!(!controller.contains("rustora-adapters"));
+    assert!(!controller.contains("etcd-client"));
+    assert!(!controller.contains("sqlx"));
+    Ok(())
+}
+
+#[test]
 fn security_and_state_foundational_invariants_hold() -> Result<(), Box<dyn std::error::Error>> {
     // Deny-by-default authorization invariant
     let authz = DenyAllAuthorizer;

@@ -37,6 +37,14 @@ Baseline Phase 0 decisions (`ADR-001` through `ADR-012`) live in `docs/architect
 | [ADR-028](ADR-028-certificate-revocation-schema-and-authorization.md) | Gate 2C.6.4 revocation schema, RBAC, emergency, API lock | **Accepted with Conditions** (Phase 2 — WP 2C.6.4 implemented: `WP_2C_6_4_ACCEPTED_WITH_LIMITATIONS`) | `ADR-028-certificate-revocation-schema-and-authorization.md` |
 | [ADR-029](ADR-029-durable-security-audit-postgresql.md) | Durable security audit persistence (PostgreSQL; closes `UD-2C6-05`) | **Accepted with Conditions** (Phase 2 — WP 2C.6.9-A) | `ADR-029-durable-security-audit-postgresql.md` |
 | [ADR-030](ADR-030-revoked-session-connection-termination.md) | Revoked session connection termination policy (L-03) | **Accepted with Conditions** (Phase 2 — WP 2C.6.10-A; Option B) | `ADR-030-revoked-session-connection-termination.md` |
+| [ADR-031](ADR-031-phase-3-decision-lock.md) | Phase 3 decision lock (scope, Gates 2D–2H split, exit honesty) | **Accepted** (user approval 2026-12-22) | `ADR-031-phase-3-decision-lock.md` |
+| [ADR-032](ADR-032-native-workload-model-and-api-catalog.md) | Native workload model, API groups, etcd keys, compatibility honesty | **Accepted** (user approval 2026-12-22) | `ADR-032-native-workload-model-and-api-catalog.md` |
+| [ADR-033](ADR-033-controller-crate-boundary.md) | `rustora-controller` crate boundary | **Accepted** (user approval 2026-12-22; WP-P3-05 not authorized) | `ADR-033-controller-crate-boundary.md` |
+| [ADR-034](ADR-034-controller-reconciliation-runtime.md) | Controller reconciliation runtime, queues, leader fencing, list+watch recovery | **Accepted** (user approval 2026-12-22; controller WPs not authorized) | `ADR-034-controller-reconciliation-runtime.md` |
+| [ADR-035](ADR-035-object-metadata-lifecycle.md) | Object metadata lifecycle (`ownerReferences`, `deletionTimestamp`, finalizers, generation) | **Accepted** (WP-P3-01 acceptance retained; Phase 3 approval 2026-12-22) | `ADR-035-object-metadata-lifecycle.md` |
+| [ADR-036](ADR-036-secrets-before-encryption.md) | Secrets before encryption (defer Secret kind by default) | **Accepted** (user approval 2026-12-22; Secret APIs remain deferred) | `ADR-036-secrets-before-encryption.md` |
+| [ADR-037](ADR-037-worker-stream-policy.md) | CONN-08 long-lived worker stream policy | **Accepted** (user approval 2026-12-22; streams remain unimplemented) | `ADR-037-worker-stream-policy.md` |
+| [ADR-038](ADR-038-gate-2e-runtime-lifecycle-scope-and-safety.md) | Gate 2E runtime lifecycle scope and safety (moves sandbox/container operations from Gate 2F; supplements ADR-024) | **Accepted** (owner decision 2026-12-28; not implemented or validated) | `ADR-038-gate-2e-runtime-lifecycle-scope-and-safety.md` |
 
 ## ADR Policy
 

@@ -52,6 +52,8 @@ Exit gate: authenticated worker executes and reports workloads through the contr
 - ConfigMaps and Secrets.
 - Probes and lifecycle.
 Exit gate: workload lifecycle and controller recovery tests pass.
+Kickoff (2026-12-22): planning pack in `docs/phase-3/`. Implementation remains unauthorized until WP-P3-00 is explicitly approved. Native APIs stay `*.rustora.io` until `UD-01`. Live container execution still depends on Phase 2 Gates 2D–2F.
+WP-P3-00 (2026-12-22): Proposed ADR-031..037 drafted in `docs/architecture/adrs/`. OD-P3-01..20 have Proposed dispositions only. No Phase 3 implementation WP is authorized. Exit interpretation remains desired-state + controller recovery on real etcd; live execution is not Phase 3 evidence.
 
 ### Phase 4 — Scheduling
 - Scheduling queue.

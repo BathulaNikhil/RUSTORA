@@ -354,7 +354,11 @@ async fn t_ren_01_valid_mtls_renew_persists_previous_and_new_serial()
         None,
     )
     .await?;
-    assert_eq!(status2, 501, "old cert must still auth during grace");
+    assert_ne!(status2, 401, "old cert must still auth during grace");
+    assert_eq!(
+        status2, 400,
+        "authenticated empty heartbeat reaches the Gate 2D handler"
+    );
 
     let events = h.audit.events.lock().expect("lock").clone();
     assert!(events.iter().any(|e| {

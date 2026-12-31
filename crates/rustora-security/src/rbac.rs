@@ -192,8 +192,28 @@ impl RbacAuthorizer {
     }
 }
 
+/// Native Phase 3 catalog RBAC resource strings. Presence here is not a grant.
+pub const PHASE3_CATALOG_RBAC_RESOURCES: &[(&str, &str)] = &[
+    ("workloads.rustora.io", "workloads"),
+    ("nodes.rustora.io", "nodes"),
+    ("nodes.rustora.io", "nodeworkloads"),
+    ("nodes.rustora.io", "nodeworkloadstatus"),
+    ("config.rustora.io", "configmaps"),
+    ("apps.rustora.io", "replicasets"),
+    ("apps.rustora.io", "deployments"),
+    ("apps.rustora.io", "statefulsets"),
+    ("apps.rustora.io", "daemonsets"),
+    ("batch.rustora.io", "jobs"),
+    ("batch.rustora.io", "cronjobs"),
+];
+
 impl Authorizer for RbacAuthorizer {
     fn authorize(&self, request: &AccessRequest) -> Result<AuthzDecision> {
+        if request.principal.kind == PrincipalKind::WorkerNode {
+            return Ok(AuthzDecision::Deny {
+                reason: "worker principals cannot use operator RBAC".to_owned(),
+            });
+        }
         let guard = self
             .policy
             .read()
@@ -553,6 +573,42 @@ mod tests {
             },
         };
         assert!(!authz.authorize(&del_req)?.is_allowed());
+        Ok(())
+    }
+
+    #[test]
+    fn worker_principals_and_ungranted_catalog_resources_are_denied() -> Result<()> {
+        let authz = RbacAuthorizer::new(sample_policy());
+        let worker = Principal::new("system:node:worker-a", PrincipalKind::WorkerNode);
+        let worker_req = AccessRequest {
+            principal: worker,
+            action: Action::List,
+            resource: ResourceRef {
+                api_group: "nodes.rustora.io".to_owned(),
+                resource: "nodeworkloads".to_owned(),
+                namespace: Some("prod".to_owned()),
+                name: None,
+            },
+        };
+        assert!(!authz.authorize(&worker_req)?.is_allowed());
+
+        let user = Principal::new("bob@rustora.io", PrincipalKind::HumanOidc);
+        for (group, plural) in PHASE3_CATALOG_RBAC_RESOURCES {
+            let req = AccessRequest {
+                principal: user.clone(),
+                action: Action::Get,
+                resource: ResourceRef {
+                    api_group: (*group).to_owned(),
+                    resource: (*plural).to_owned(),
+                    namespace: Some("team-a".to_owned()),
+                    name: Some("web".to_owned()),
+                },
+            };
+            assert!(
+                !authz.authorize(&req)?.is_allowed(),
+                "catalog resource {group}/{plural} must not be granted by default"
+            );
+        }
         Ok(())
     }
 }
